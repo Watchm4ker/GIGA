@@ -30,7 +30,19 @@ arduino-cli upload --fqbn arduino:mbed_giga:giga --port PORT GigaCamera
 
 Replace PORT with the USB-C serial port shown by the board list. The core provides WiFi and Mbed FAT support. Use the Arducam DVP driver for this sketch.
 
-For Wi-Fi, copy [arduino_secrets.h.example](GigaCamera/arduino_secrets.h.example) to `GigaCamera/arduino_secrets.h`, enter the network name and password locally, then rebuild and upload. Git ignores this header. Without it, preview and snapshots work offline. The sketch attempts to join once at startup. Connecting can pause the preview. It displays the assigned IP and opens no network services.
+For Wi-Fi, copy [arduino_secrets.h.example](GigaCamera/arduino_secrets.h.example) to `GigaCamera/arduino_secrets.h`, enter the network name and password locally, then rebuild and upload. Git ignores this header. Without it, preview and snapshots work offline. A lower-priority Mbed thread attempts to join once at startup and checks the connection every five seconds. The main loop handles camera, touch, USB and Serial without waiting for the radio. The sketch opens no network services.
+
+## Wi-Fi diagnostics
+
+Open Serial Monitor at 115200 baud. Send lowercase `n` for a current report, including whether the secrets header was found and whether each credential is set. Neither credential value is printed. These checks cannot verify that the values are correct.
+
+- **Wi-Fi disabled** means the header was missing or the SSID was empty. Check the filename and location, then rebuild and upload.
+- **Joining** shows the attempt number and seconds elapsed. After 15 seconds, **still waiting** indicates that the worker has yet to report completion. It does not cancel the radio operation.
+- **Join failed** includes the numeric driver result and elapsed time in Serial. A failed scan or connection can produce the same status. Check network visibility, antenna and credentials. Send `w` to retry once the attempt finishes. The sketch ignores retries during an active join or while connected.
+- **Connected** shows the assigned IP address and signal strength in dBm. Serial distinguishes the result of the last join from the current link status.
+- **Wi-Fi thread start failed** means Mbed could not start the worker. The camera loop continues offline.
+
+To test offline operation with credentials present, boot with the access point unavailable. Check the moving preview, save a snapshot and send `n` while Wi-Fi is joining. Restore the access point and send `w` after the failed attempt.
 
 ## Hardware checks
 
