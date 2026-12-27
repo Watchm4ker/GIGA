@@ -6,15 +6,11 @@
 #include <arducam_dvp.h>
 #include "config.h"
 
-#if USE_HM0360
-#include "Himax_HM0360/hm0360.h"
-using Sensor = HM0360;
-#else
-#include "Himax_HM01B0/himax.h"
-using Sensor = HM01B0;
-#endif
-// arducam_dvp 1.0.0 omits the return value in both setResolution wrappers.
-class GigaSensor : public Sensor {
+#include "Colour.h"
+#include "GC2145/gc2145.h"
+
+// arducam_dvp 1.0.0 omits the return value in GC2145::setResolution.
+class GigaSensor : public GC2145 {
  public:
   int setResolution(int32_t resolution) override {
     return setResolutionWithZoom(resolution, resolution, 0, 0);
@@ -31,10 +27,8 @@ mbed::FATFileSystem disk("usb");
 #include <filesystem/File.h>
 #include <errno.h>
 
-constexpr int W = 320, H = 240;
-// HM01B0 DMA delivers two nibbles per pixel. The driver packs them in place.
-constexpr size_t imageBytes = W * H;
-alignas(32) uint8_t pixels[imageBytes * (USE_HM0360 ? 1 : 2)];
+alignas(32) uint8_t pixels[imageBytes];
+bool reverseBytes = reverseCameraBytes;
 bool cameraReady, touchReady, haveFrame;
 unsigned nextFile = 1;
 
@@ -52,8 +46,7 @@ void showPreview() {
   screen.startBuffering();
   for (int y = 0; y < H; ++y) {
     for (int x = 0; x < W; ++x) {
-      uint8_t g = pixels[y * W + x];
-      uint16_t rgb = ((g & 0xf8) << 8) | ((g & 0xfc) << 3) | (g >> 3);
+      uint16_t rgb = colourAt(pixels + 2 * (y * W + x), reverseBytes);
       screen.drawPixel(18 + x, 104 + y, rgb);
     }
   }
@@ -90,16 +83,16 @@ void saveFrame() {
   mbed::File file;
   int error = -1;
   while (nextFile <= 99999) {
-    snprintf(path, sizeof path, "/IMG%05u.PGM", nextFile);
+    snprintf(path, sizeof path, "/IMG%05u.BMP", nextFile);
     error = file.open(&disk, path, O_WRONLY | O_CREAT | O_EXCL);
     if (error != -EEXIST) break;
     ++nextFile;
   }
   if (!error) {
     ++nextFile;
-    const char header[] = "P5\n320 240\n255\n";
-    bool ok = writeAll(file, header, sizeof header - 1) &&
-              writeAll(file, pixels, imageBytes);
+    bool ok = writeBitmap(pixels, reverseBytes, [&](const uint8_t *data, size_t size) {
+      return writeAll(file, data, size);
+    });
     if (file.close() != 0) ok = false;
     if (ok) snprintf(result, sizeof result, "Saved %s", path);
     else {
@@ -138,10 +131,11 @@ void setup() {
   screen.fillScreen(0);
   screen.setTextSize(3);
   screen.setTextWrap(false);
-  lineAt(12, USE_HM0360 ? "GIGA  /  HM0360" : "GIGA  /  HM01B0", 0x07ff);
+  lineAt(12, "GIGA  /  GC2145  /  RGB565", 0x07ff);
   touchReady = touch.begin();
   frame.setBuffer(pixels);
-  cameraReady = camera.begin(CAMERA_R320x240, CAMERA_GRAYSCALE, 30)
+  camera.debug(Serial);
+  cameraReady = camera.begin(CAMERA_R320x240, CAMERA_RGB565, 30)
                 && camera.frameSize() == imageBytes
                 && imageBytes * sensor.getPixelReadingCycle() <= sizeof pixels;
   lineAt(364, cameraReady ? "Waiting for frame" : "Camera failed - check module");
@@ -154,6 +148,16 @@ void loop() {
   static uint32_t lastStatus, lastFrame, lastProbe, lastTouch;
   static bool pressed, connected;
   int command = Serial.read();
+  if (command == 'b') {
+    reverseBytes = !reverseBytes;
+    Serial.println(reverseBytes ? "RGB565 low byte first" : "RGB565 high byte first");
+  }
+  if (command == 'i') {
+    CameraWire.beginTransmission(GC2145_I2C_ADDR);
+    Serial.println(CameraWire.endTransmission() == 0 ? "0x3C ACK" : "0x3C no response");
+    Serial.println(cameraReady ? "GC2145 initialized" : "GC2145 initialization failed");
+    Serial.println(haveFrame ? "Frame OK" : "No current frame");
+  }
   if (command == 'w' || millis() - lastStatus >= 5000) {
     lastStatus = millis();
     updateNetwork(command == 'w');
