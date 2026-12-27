@@ -37,15 +37,15 @@ For Wi-Fi, keep your local `GigaCamera/arduino_secrets.h` or create it with thes
 #define SECRET_PASS "your-password"
 ```
 
-Git ignores this header. Without it, preview and snapshots work offline. A lower-priority Mbed thread attempts to join once at startup and checks the connection every five seconds. The main loop handles camera, touch, USB and Serial without waiting for the radio. The sketch opens no network services.
+Git ignores this header. Without it, preview and snapshots work offline. A normal-priority Mbed thread attempts to join once at startup and checks the connection every five seconds. The main loop handles camera, touch, USB and Serial without waiting for the radio. The sketch opens no network services.
 
 ## Wi-Fi diagnostics
 
 Open Serial Monitor at 115200 baud. Send lowercase `n` for a current report, including whether the secrets header was found and whether each credential is set. Neither credential value is printed. These checks cannot verify that the values are correct.
 
 - **Wi-Fi disabled** means the header was missing or the SSID was empty. Check the filename and location, then rebuild and upload.
-- **firmware check** calls `WiFi.firmwareVersion()` to check the GIGA radio firmware file on QSPI. A stall here precedes the network connection. Check Serial for a filesystem mount or missing firmware error. A successful file check does not verify the radio hardware.
-- **direct begin** calls `WiFi.begin` with explicit `ENC_TYPE_WPA2`, skipping the preliminary network scan in Arduino Mbed GIGA 4.6.0. This is the default for password-protected networks. The core maps that parameter to WPA/WPA2. For other security modes set `directWpa2` to false in config.h and rebuild.
+- **scan** runs the same 64-entry station scan as [MeshProbe](MeshProbe/README.md) before each explicit WPA2 join. Serial reports scan time, result count, number of matching entries and strongest matching signal. A negative result indicates a scan error. The sketch still tries to join if the scan fails or misses a hidden network.
+- **direct begin** calls `WiFi.begin` with explicit `ENC_TYPE_WPA2` after the scan. This is the default for password-protected networks. The driver chooses the access point by SSID. The signal summary does not identify the node actually selected. The core maps the explicit parameter to WPA/WPA2. For other security modes set `directWpa2` to false in config.h and rebuild.
 - **auto begin** uses the core's automatic network scan and security selection. This path is also used for empty passwords.
 - **localIP** and **RSSI** identify address and signal readings after the driver reports a connection. Send `n` to see the last join result and any available IP.
 - Each pending step has its own timer. The driver receives a 10-second connect timeout. It cannot interrupt every blocking call. After 15 seconds **pending** flags that the named call has not returned. If the timer continues to advance, the main loop is still servicing diagnostics. If it freezes, try `n` and note whether the camera preview still moves.

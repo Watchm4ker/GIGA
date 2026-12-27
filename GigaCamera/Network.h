@@ -8,7 +8,9 @@ struct Report {
   const char *phase = nullptr;
   uint32_t phaseStart = 0;
   bool beginReturned = false;
-  bool firmwareReady = false;
+  bool scanned = false;
+  int scanCount = 0, matches = 0, strongest = -128;
+  uint32_t scanMs = 0;
   uint32_t attempt = 0, started = 0, elapsed = 0;
   int result = -1, status = WL_IDLE_STATUS;
   char ip[16] = {};
@@ -57,6 +59,26 @@ inline bool directJoin() {
   return directWpa2 && SECRET_PASS[0];
 }
 
+// MeshProbe's successful Arduino trial scanned before calling begin.
+// Keep the scan buffer off the worker stack and expose only aggregate data.
+inline void scanFirst(Report &report, const char *ssid) {
+  static WiFiAccessPoint aps[64];
+  report.scanned = false;
+  entering(report, "scan");
+  WiFiInterface *station = WiFiInterface::get_default_instance();
+  report.scanCount = station ? station->scan(aps, 64) : -1;
+  report.scanMs = millis() - report.phaseStart;
+  report.matches = 0;
+  report.strongest = -128;
+  for (int i = 0; i < report.scanCount && i < 64; ++i) {
+    if (strcmp(aps[i].get_ssid(), ssid)) continue;
+    ++report.matches;
+    int signal = aps[i].get_rssi();
+    if (signal > report.strongest) report.strongest = signal;
+  }
+  report.scanned = true;
+}
+
 inline void worker() {
   Report report;
   bool join = true;
@@ -68,13 +90,9 @@ inline void worker() {
       ++report.attempt;
       report.beginReturned = false;
       report.ip[0] = 0;
-      if (!report.firmwareReady) {
-        entering(report, "firmware check");
-        // The GIGA core checks for its radio firmware on QSPI here.
-        // A mount/file error can stop inside the core without returning.
-        const char *version = WiFi.firmwareVersion();
-        report.firmwareReady = version && *version && strcmp(version, "v0.0.0") != 0;
-      }
+      // Automatic security already scans inside begin. For explicit WPA2,
+      // warm up the radio first, even when no matching AP is visible.
+      if (directJoin()) scanFirst(report, ssid);
       WiFi.setTimeout(10000);  // Driver connect timeout, not a watchdog.
       report.started = millis();
       entering(report, directJoin() ? "direct begin" : "auto begin");
@@ -102,7 +120,7 @@ inline void worker() {
 // Called exclusively on the Arduino thread.
 inline void show(bool force = false, bool retry = false) {
   static char previous[44] = {};
-  static uint32_t lastAttempt = 0;
+  static uint32_t lastAttempt = 0, lastScan = 0;
   static int lastStatus = -1;
   if (!running) {
     if (force || retry) Serial.println("Wi-Fi worker inactive");
@@ -134,8 +152,19 @@ inline void show(bool force = false, bool retry = false) {
     lineAt(56, label);
     strcpy(previous, label);
   }
+  if (r.scanned && (force || lastScan != r.attempt)) {
+    char summary[112];
+    snprintf(summary, sizeof summary, "Scan #%lu result=%d after %lu ms, matches=%d",
+             (unsigned long)r.attempt, r.scanCount, (unsigned long)r.scanMs, r.matches);
+    Serial.print(summary);
+    if (r.matches) {
+      snprintf(summary, sizeof summary, ", strongest=%d dBm", r.strongest);
+      Serial.print(summary);
+    }
+    Serial.println(r.scanCount < 0 ? " (scan failed, direct join attempted)" : "");
+    lastScan = r.attempt;
+  }
   if (force || (r.beginReturned && lastAttempt != r.attempt)) {
-    Serial.println(r.firmwareReady ? "Radio firmware file found" : "Radio firmware unconfirmed");
     if (r.ip[0]) {
       Serial.print("Last IP: ");
       Serial.println(r.ip);
@@ -153,7 +182,7 @@ inline void show(bool force = false, bool retry = false) {
 }
 
 inline void configReport() {
-  Serial.println(directJoin() ? "Wi-Fi direct WPA2, driver timeout 10s" : "Wi-Fi automatic security, driver timeout 10s");
+  Serial.println(directJoin() ? "Wi-Fi scan then direct WPA2, driver timeout 10s" : "Wi-Fi automatic security, driver timeout 10s");
   Serial.print("Wi-Fi arduino_secrets.h: ");
   Serial.print(secretsPresent ? "found" : "missing");
   Serial.print(SECRET_SSID[0] ? ", SSID set" : ", SSID empty");
@@ -170,7 +199,7 @@ inline void start() {
     lineAt(56, "Wi-Fi SSID exceeds 32 bytes");
     return;
   }
-  static rtos::Thread thread(osPriorityBelowNormal, 8192, nullptr, "wifi");
+  static rtos::Thread thread(osPriorityNormal, 8192, nullptr, "wifi");
   running = thread.start(worker) == osOK;
   lineAt(56, running ? "Wi-Fi starting" : "Wi-Fi thread start failed");
 }
