@@ -1,17 +1,16 @@
 # GIGA camera starter
 
-Preview a 320 × 240 monochrome camera feed on the GIGA Display Shield. Tap anywhere to save a frame to a USB drive. The status lines show Wi-Fi, camera and storage activity. Images stay on the device and USB drive.
+Preview a 320 × 240 RGB565 colour camera feed on the GIGA Display Shield. Tap anywhere to save a frame to a USB drive. The status lines show Wi-Fi, camera and storage activity. Images stay on the device and USB drive.
 
-## Hardware and sensor selection
+## Hardware
 
 | Component | Project settings |
 | --- | --- |
 | [Arduino GIGA R1 WiFi](https://docs.arduino.cc/hardware/giga-r1-wifi/) | STM32H747XI, M7 at 480 MHz and M4 at 240 MHz, 8 MB external SDRAM. Use the main M7 core. Connect the Wi-Fi antenna. USB-C handles programming and Serial. USB-A hosts the drive. |
 | [GIGA Display Shield](https://docs.arduino.cc/hardware/giga-display-shield/) | 800 × 480 landscape RGB touchscreen. The sketch draws a native-size preview and polls touch input. |
-| [Arducam HM01B0](https://store.arduino.cc/products/hm01b0-qvga-monochrome-dvp-camera-module-for-arduino-giga-r1-wifi-board) | QVGA monochrome, default setting. The driver packs 153,600 DMA bytes into 76,800 grayscale bytes. |
-| [Arducam HM0360](https://store.arduino.cc/products/hm0360-vga-monochrome-dvp-camera-module-for-arduino-giga-r1-wifi-board) | VGA monochrome, operated at QVGA. Set USE_HM0360 to 1 in [config.h](GigaCamera/config.h). |
+| [Arducam GC2145](https://docs.arduino.cc/tutorials/giga-r1-wifi/giga-camera/) | 2 MP colour DVP module for GIGA R1 WiFi. The sketch uses QVGA (320 × 240) to keep a frame within 153,600 bytes and limits preview updates to 10 per second. |
 
-Arduino shows the UC-A67 Rev.A marking on both camera listings. Check the module label or order details for the sensor. Both drivers use I²C address 0x24. The sketch requests 30 fps from the sensor and limits preview updates to 10 per second.
+The order manifest identifies the camera as GC2145. The UC-A67 PCB marking alone is ambiguous. When upgrading from the monochrome sketch, replace the entire GigaCamera sketch folder including Colour.h and config.h. Keep your local arduino_secrets.h. No sensor selection is required.
 
 With power disconnected, fit the shield and attach the camera to its camera header following the [connector orientation guide](https://docs.arduino.cc/tutorials/giga-display-shield/camera-tutorial/). Use a FAT32 flash drive in the [USB-A host port](https://docs.arduino.cc/tutorials/giga-r1-wifi/giga-usb/).
 
@@ -35,7 +34,20 @@ For Wi-Fi, copy [arduino_secrets.h.example](GigaCamera/arduino_secrets.h.example
 
 ## Hardware checks
 
-1. Boot without a drive. Confirm the sensor name and moving preview. If initialization fails or frames time out, check the sensor selection and header orientation with power off.
+1. Boot without a drive. Confirm the sensor name and moving preview. If initialization fails or frames time out, use the diagnostics below.
 2. Insert a FAT32 drive. Tap the display twice, releasing between taps. Wait for **Saved** after each tap. The sketch mounts for each save, creates a numbered file exclusively, closes it and unmounts before reporting success. Keep the drive connected during writes.
-3. Check the drive on a computer. Each binary PGM file should contain a 15-byte header and 76,800 grayscale samples. Restart with the same drive and confirm that earlier images remain intact.
+3. Check the drive on a computer. Each IMG00001.BMP-style file should open in colour at 320 × 240 and occupy 153,666 bytes including the 66-byte header. Restart with the same drive and confirm that earlier images remain intact.
 4. With Wi-Fi configured, check the displayed IP against the router's client list. Serial Monitor at 115200 baud accepts lowercase `w` to retry Wi-Fi and `s` to save a frame without touch.
+
+
+## Camera diagnostics
+
+Open Serial Monitor at 115200 baud and send lowercase `i`. The first line checks I²C communication, followed by the startup result and the latest frame status.
+
+- **0x3C no response** — Power down and check the module orientation, pin alignment and shield seating before retrying.
+- **0x3C ACK** — A device answered at the GC2145 address. This alone does not confirm its identity or video output.
+- **GC2145 initialization failed** — Reset with Serial Monitor open to check the driver messages. Verify the Arducam DVP library version and the sensor listed on the order.
+- **No current frame** after successful initialization — Check the camera connector for incomplete contact on the clock and data pins. If available, test with the camera directly on the GIGA header after powering down and removing the shield for an isolated camera test using the Arducam CameraCaptureRawBytes example configured for GC2145.
+- **Distorted colours** — Send lowercase `b` to toggle RGB565 byte order for preview and snapshots. If that fixes the colours, set `reverseCameraBytes` to true in config.h and rebuild.
+
+The host test in tests/bitmap.cpp generates two identical BMPs from opposite input byte orders and simulates a failed write. Run it in a temporary directory with a C++14 compiler. Expected quadrants are red and green above blue and white.
