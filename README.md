@@ -12,7 +12,7 @@ Preview a 320 × 240 RGB565 colour camera feed on the GIGA Display Shield. Tap a
 
 The order manifest identifies the camera as GC2145. The UC-A67 PCB marking alone is ambiguous. When upgrading from the monochrome sketch, replace the entire GigaCamera sketch folder including Colour.h and config.h. Keep your local arduino_secrets.h. No sensor selection is required.
 
-With power disconnected, fit the shield and attach the camera to its camera header following the [connector orientation guide](https://docs.arduino.cc/tutorials/giga-display-shield/camera-tutorial/). Use a FAT32 flash drive in the [USB-A host port](https://docs.arduino.cc/tutorials/giga-r1-wifi/giga-usb/).
+With power disconnected, fit the shield and attach the camera to its camera header following the [connector orientation guide](https://docs.arduino.cc/tutorials/giga-display-shield/camera-tutorial/). Use a FAT32 or exFAT flash drive in the [USB-A host port](https://docs.arduino.cc/tutorials/giga-r1-wifi/giga-usb/).
 
 ## Build and upload
 
@@ -22,13 +22,13 @@ Open [GigaCamera.ino](GigaCamera/GigaCamera.ino) in Arduino IDE 2. Select Arduin
 arduino-cli core update-index
 arduino-cli core install arduino:mbed_giga@4.6.0
 arduino-cli lib update-index
-arduino-cli lib install "Adafruit BusIO@1.17.4" "Adafruit GFX Library@2.0.1" "Arduino_GigaDisplay_GFX@1.2.0" "Arduino_GigaDisplayTouch@1.1.2" "Arduino_USBHostMbed5@0.3.1" "arducam_dvp@1.0.0"
+arduino-cli lib install "Adafruit BusIO@1.17.4" "Adafruit GFX Library@2.0.1" "Arduino_GigaDisplay_GFX@1.2.0" "Arduino_GigaDisplayTouch@1.1.2" "Arduino_USBHostMbed5@0.3.1" "arducam_dvp@1.0.0" "SdFat - Adafruit Fork@2.3.103"
 arduino-cli compile --fqbn arduino:mbed_giga:giga GigaCamera
 arduino-cli board list
 arduino-cli upload --fqbn arduino:mbed_giga:giga --port PORT GigaCamera
 ```
 
-Replace PORT with the USB-C serial port shown by the board list. The core provides WiFi and Mbed FAT support. Use the Arducam DVP driver for this sketch.
+Replace PORT with the USB-C serial port shown by the board list. Install **SdFat - Adafruit Fork 2.3.103** for its generic block-device interface. Keep Arduino_USBHostMbed5 at 0.3.1 because the adapter accounts for how this release reports capacity. Use the Arducam DVP driver for this sketch.
 
 For Wi-Fi, keep your local `GigaCamera/arduino_secrets.h` or create it with these two definitions, substituting your own values before compiling.
 
@@ -57,10 +57,30 @@ The Serial line beginning with `Before peripherals` records the first attempt be
 
 To test offline operation with credentials present, boot with the access point unavailable. Check the moving preview, save a snapshot and send `n` while Wi-Fi is joining. Restore the access point and send `w` after the failed attempt.
 
+## USB storage
+
+The GIGA 4.6.0 core disables exFAT in its bundled FatFs build. [UsbStorage.h](GigaCamera/UsbStorage.h) passes USB host sector reads and writes to SdFat's FsVolume instead. No SD card, core edits or formatting are needed. For this branch update both GigaCamera.ino and UsbStorage.h and keep your existing local secrets header.
+
+Use a drive with 512-byte logical sectors and a volume starting at sector zero or one primary MBR data partition. GPT, extended partitions, NTFS, multiple recognized data partitions and 4 KiB logical sectors are outside this test build. The USB host uses 32-bit sector addresses.
+
+Send lowercase `u` at 115200 baud without tapping the screen. This command disables filesystem writes during the probe and requires no camera frame. It reads the drive geometry, partition information and filesystem. It does not check all files or test write access.
+
+| Serial result | Meaning |
+| --- | --- |
+| USB detected | The host recognized a mass storage interface. Media readiness is still unknown. |
+| USB init code other than 0 | The drive failed readiness or capacity checks before filesystem parsing. |
+| USB read failed at LBA | The USB host could not read that sector. |
+| MBR slot / Volume starts at LBA | The partition layout and selected start sector. |
+| USB ready | The volume mounted. FAT type 32 is FAT32 and 64 is exFAT. |
+
+After a successful probe, use `s` or tap to create a numbered BMP. A failed write can leave a partial file. The sketch never formats a drive. On a FAT32 save it marks the optional free-count hint unknown when a valid FSInfo record exists, so a desktop OS can recalculate it. Use a backed-up test drive for initial hardware validation.
+
+Host tests used 128 MiB FAT32 and exFAT images, each with sector-zero and MBR layouts. The adapter made no writes on probe, saved two numbered frames, and reopened the second image after remounting. Both filesystem checkers exited successfully. These tests used simulated USB transfers.
+
 ## Hardware checks
 
 1. Boot without a drive. Confirm the sensor name and moving preview. If initialization fails or frames time out, use the diagnostics below.
-2. Insert a FAT32 drive. Tap the display twice, releasing between taps. Wait for **Saved** after each tap. The sketch mounts for each save, creates a numbered file exclusively, closes it and unmounts before reporting success. Keep the drive connected during writes.
+2. Insert a FAT32 or exFAT drive. Send `u` first and confirm the reported format. Tap the display twice, releasing between taps. Wait for **Saved** after each tap. The sketch mounts for each save, creates a numbered file exclusively, closes it and unmounts before reporting success. Keep the drive connected during writes.
 3. Check the drive on a computer. Each IMG00001.BMP-style file should open in colour at 320 × 240 and occupy 153,666 bytes including the 66-byte header. Restart with the same drive and confirm that earlier images remain intact.
 4. With Wi-Fi configured, check the displayed IP against the router's client list. Serial Monitor at 115200 baud accepts lowercase `w` to retry Wi-Fi and `s` to save a frame without touch.
 

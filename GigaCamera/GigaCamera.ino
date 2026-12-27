@@ -1,7 +1,7 @@
 #include <Arduino_GigaDisplay_GFX.h>
 #include <Arduino_GigaDisplayTouch.h>
 #include <Arduino_USBHostMbed5.h>
-#include <FATFileSystem.h>
+#include <SdFat_Adafruit_Fork.h>
 #include <arducam_dvp.h>
 #include "config.h"
 
@@ -20,11 +20,8 @@ FrameBuffer frame;
 GigaDisplay_GFX screen;
 Arduino_GigaDisplayTouch touch;
 USBHostMSD drive;
-mbed::FATFileSystem disk("usb");
-
-#include <fcntl.h>
-#include <filesystem/File.h>
-#include <errno.h>
+#include "UsbStorage.h"
+UsbStorage storage(drive);
 
 alignas(32) uint8_t pixels[imageBytes];
 bool reverseBytes = reverseCameraBytes;
@@ -52,54 +49,23 @@ void showPreview() {
   screen.endBuffering();
 }
 
-bool writeAll(mbed::File &file, const void *data, size_t size) {
-  const uint8_t *p = static_cast<const uint8_t *>(data);
-  while (size) {
-    ssize_t n = file.write(p, size);
-    if (n <= 0) return false;
-    p += n;
-    size -= n;
-  }
-  return true;
-}
-
-void saveFrame() {
-  if (!haveFrame) {
+void useDrive(bool save) {
+  if (save && !haveFrame) {
     lineAt(420, "No valid frame");
     return;
   }
-  if (!drive.connect()) {
-    lineAt(420, "Insert USB drive and try again");
-    return;
-  }
-  lineAt(420, "Saving - leave drive connected");
-  if (disk.mount(&drive) != 0) {
-    lineAt(420, "Mount failed - check FAT32");
-    return;
-  }
-
-  char path[24], result[44] = "Cannot create file";
-  mbed::File file;
-  int error = -1;
-  while (nextFile <= 99999) {
-    snprintf(path, sizeof path, "/IMG%05u.BMP", nextFile);
-    error = file.open(&disk, path, O_WRONLY | O_CREAT | O_EXCL);
-    if (error != -EEXIST) break;
-    ++nextFile;
-  }
-  if (!error) {
-    ++nextFile;
-    bool ok = writeBitmap(pixels, reverseBytes, [&](const uint8_t *data, size_t size) {
-      return writeAll(file, data, size);
-    });
-    if (file.close() != 0) ok = false;
-    if (ok) snprintf(result, sizeof result, "Saved %s", path);
+  lineAt(420, save ? "Saving - leave drive connected" : "Checking USB read-only");
+  const char *message = storage.mount();
+  char result[44];
+  if (!message) {
+    if (save) message = storage.save(pixels, reverseBytes, nextFile, result);
     else {
-      disk.remove(path);
-      strcpy(result, "Write failed - check space");
+      snprintf(result, sizeof result, "USB ready (%s)", storage.name());
+      message = result;
     }
   }
-  lineAt(420, disk.unmount() == 0 ? result : "USB unmount failed");
+  storage.finish();
+  lineAt(420, message);
 }
 
 #include "Network.h"
@@ -124,7 +90,7 @@ void setup() {
                 && imageBytes * sensor.getPixelReadingCycle() <= sizeof pixels;
   lineAt(364, cameraReady ? "Waiting for frame" : "Camera failed - check module");
   drive.connect();  // Start host enumeration even without media.
-  lineAt(420, "Ready for FAT32 USB drive");
+  lineAt(420, "Ready for FAT32 or exFAT");
   network::show(true);
 }
 
@@ -132,6 +98,7 @@ void loop() {
   static uint32_t lastStatus, lastFrame, lastProbe, lastTouch;
   static bool pressed, connected;
   int command = Serial.read();
+  if (command == 'u') useDrive(false);
   if (command == 'b') {
     reverseBytes = !reverseBytes;
     Serial.println(reverseBytes ? "RGB565 low byte first" : "RGB565 high byte first");
@@ -168,7 +135,7 @@ void loop() {
   }
   GDTpoint_t points[5];
   bool down = touchReady && touch.getTouchPoints(points) > 0;
-  if ((down && !pressed) || command == 's') saveFrame();
+  if (command != 'u' && ((down && !pressed) || command == 's')) useDrive(true);
   if (down) lastTouch = millis();
   pressed = down || (pressed && millis() - lastTouch < 150);
   delay(5);
