@@ -61,7 +61,11 @@ To test offline operation with credentials present, boot with the access point u
 
 The GIGA 4.6.0 core disables exFAT in its bundled FatFs build. [UsbStorage.h](GigaCamera/UsbStorage.h) passes USB host sector reads and writes to SdFat's FsVolume instead. No SD card, core edits or formatting are needed. For this branch update both GigaCamera.ino and UsbStorage.h and keep your existing local secrets header.
 
-Use a drive with 512-byte logical sectors and a volume starting at sector zero or one primary MBR data partition. GPT, extended partitions, NTFS, multiple recognized data partitions and 4 KiB logical sectors are outside this test build. The USB host uses 32-bit sector addresses.
+Use a drive with 512-byte logical sectors. The adapter supports a volume starting at sector zero, a primary MBR data partition, or a GPT disk with one Microsoft Basic Data partition containing a supported FAT or exFAT volume. Extended partitions, NTFS, multiple recognized data partitions and 4 KiB logical sectors are outside this test build. The USB host uses 32-bit sector addresses.
+
+A protective MBR entry (0xEE) triggers GPT detection. The adapter validates the primary and backup GPT headers, entry-array checksums and partition bounds before selecting a volume. It skips EFI System and Microsoft Reserved partitions, even if they contain FAT. The selected data partition must not overlap another partition or have required, read-only, hidden, shadow-copy or no-drive-letter attributes. This version supports GPT 1.0 with up to 1024 entries of 128 bytes. It rejects hybrid MBRs and does not repair damaged tables.
+
+On the previous usb-exfat build, only **UsbStorage.h** needs replacing. Use `u` before saving. Look for **GPT protective MBR**, **GPT Basic Data slot**, **Volume starts at LBA** and **USB ready (FAT32)** or **USB ready (exFAT)**. The partition offset is discovered from the drive.
 
 Send lowercase `u` at 115200 baud without tapping the screen. This command disables filesystem writes during the probe and requires no camera frame. It reads the drive geometry, partition information and filesystem. It does not check all files or test write access.
 
@@ -70,12 +74,12 @@ Send lowercase `u` at 115200 baud without tapping the screen. This command disab
 | USB detected | The host recognized a mass storage interface. Media readiness is still unknown. |
 | USB init code other than 0 | The drive failed readiness or capacity checks before filesystem parsing. |
 | USB read failed at LBA | The USB host could not read that sector. |
-| MBR slot / Volume starts at LBA | The partition layout and selected start sector. |
+| MBR slot / GPT Basic Data slot / Volume starts at LBA | The partition layout and selected start sector. |
 | USB ready | The volume mounted. FAT type 32 is FAT32 and 64 is exFAT. |
 
 After a successful probe, use `s` or tap to create a numbered BMP. A failed write can leave a partial file. The sketch never formats a drive. On a FAT32 save it marks the optional free-count hint unknown when a valid FSInfo record exists, so a desktop OS can recalculate it. Use a backed-up test drive for initial hardware validation.
 
-Host tests used 128 MiB FAT32 and exFAT images, each with sector-zero and MBR layouts. The adapter made no writes on probe, saved two numbered frames, and reopened the second image after remounting. Both filesystem checkers exited successfully. These tests used simulated USB transfers.
+Run `bash tests/run_usb.sh /path/to/SdFat-Adafruit/src` on Linux with g++, Python 3, dosfstools and exfatprogs. The tests create temporary sparse disk images with 128 MiB FAT32 and exFAT volumes on sector-zero, MBR and GPT layouts. The GPT disk has 15,360,000 sectors and includes EFI and reserved entries before the data partition. The tests check read-only probing, partition-bounded writes, sequential saves across remounts, BMP size and signature, and filesystem integrity. Invalid layout tests require rejection without writes. The tests simulate USB transfers.
 
 ## Hardware checks
 
