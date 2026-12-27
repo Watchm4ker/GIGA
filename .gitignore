@@ -3,3 +3,4 @@ build/
 *.bin
 *.elf
 *.hex
+GigaCamera/arduino_secrets.h
