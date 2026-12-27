@@ -30,15 +30,26 @@ arduino-cli upload --fqbn arduino:mbed_giga:giga --port PORT GigaCamera
 
 Replace PORT with the USB-C serial port shown by the board list. The core provides WiFi and Mbed FAT support. Use the Arducam DVP driver for this sketch.
 
-For Wi-Fi, copy [arduino_secrets.h.example](GigaCamera/arduino_secrets.h.example) to `GigaCamera/arduino_secrets.h`, enter the network name and password locally, then rebuild and upload. Git ignores this header. Without it, preview and snapshots work offline. A lower-priority Mbed thread attempts to join once at startup and checks the connection every five seconds. The main loop handles camera, touch, USB and Serial without waiting for the radio. The sketch opens no network services.
+For Wi-Fi, keep your local `GigaCamera/arduino_secrets.h` or create it with these two definitions, substituting your own values before compiling.
+
+```cpp
+#define SECRET_SSID "your-network"
+#define SECRET_PASS "your-password"
+```
+
+Git ignores this header. Without it, preview and snapshots work offline. A lower-priority Mbed thread attempts to join once at startup and checks the connection every five seconds. The main loop handles camera, touch, USB and Serial without waiting for the radio. The sketch opens no network services.
 
 ## Wi-Fi diagnostics
 
 Open Serial Monitor at 115200 baud. Send lowercase `n` for a current report, including whether the secrets header was found and whether each credential is set. Neither credential value is printed. These checks cannot verify that the values are correct.
 
 - **Wi-Fi disabled** means the header was missing or the SSID was empty. Check the filename and location, then rebuild and upload.
-- **Joining** shows the attempt number and seconds elapsed. After 15 seconds, **still waiting** indicates that the worker has yet to report completion. It does not cancel the radio operation.
-- **Join failed** includes the numeric driver result and elapsed time in Serial. A failed scan or connection can produce the same status. Check network visibility, antenna and credentials. Send `w` to retry once the attempt finishes. The sketch ignores retries during an active join or while connected.
+- **firmware check** calls `WiFi.firmwareVersion()` to check the GIGA radio firmware file on QSPI. A stall here precedes the network connection. Check Serial for a filesystem mount or missing firmware error. A successful file check does not verify the radio hardware.
+- **direct begin** calls `WiFi.begin` with explicit `ENC_TYPE_WPA2`, skipping the preliminary network scan in Arduino Mbed GIGA 4.6.0. This is the default for password-protected networks. The core maps that parameter to WPA/WPA2. For other security modes set `directWpa2` to false in config.h and rebuild.
+- **auto begin** uses the core's automatic network scan and security selection. This path is also used for empty passwords.
+- **localIP** and **RSSI** identify address and signal readings after the driver reports a connection. Send `n` to see the last join result and any available IP.
+- Each pending step has its own timer. The driver receives a 10-second connect timeout. It cannot interrupt every blocking call. After 15 seconds **pending** flags that the named call has not returned. If the timer continues to advance, the main loop is still servicing diagnostics. If it freezes, try `n` and note whether the camera preview still moves.
+- **Join failed** includes the numeric driver result and elapsed time in Serial. In automatic mode a failed scan or connection can produce the same status. Check network visibility, antenna and credentials. Send `w` to retry once the attempt finishes. The sketch ignores retries during an active join or while connected.
 - **Connected** shows the assigned IP address and signal strength in dBm. Serial distinguishes the result of the last join from the current link status.
 - **Wi-Fi thread start failed** means Mbed could not start the worker. The camera loop continues offline.
 

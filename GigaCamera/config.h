@@ -11,3 +11,7 @@ constexpr bool secretsPresent = false;
 #define SECRET_SSID ""
 #define SECRET_PASS ""
 #endif
+
+// Direct WPA2 join bypasses the core's preliminary scan. Set false for
+// automatic security detection. An empty password always uses detection.
+constexpr bool directWpa2 = true;
