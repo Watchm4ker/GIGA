@@ -97,9 +97,16 @@ void pollHttp() {
              bytes < 4096 && millis() - started < 2000) {
     return;
   }
-  peer->close();
-  delete peer;
+  // Mbed close() destroys sockets returned by accept().
+  TCPSocket *closing = peer;
   peer = nullptr;
+  nsapi_error_t result = closing->close();
+  if (result == NSAPI_ERROR_OK) {
+    Serial.println("HTTP client closed");
+  } else {
+    Serial.print("HTTP close error ");
+    Serial.println(result);
+  }
 }
 
 void runProbe() {

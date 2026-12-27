@@ -26,6 +26,12 @@ On Linux with Avahi tools, run `avahi-browse -rt _http._tcp`. Look for **GIGA Ca
 
 4. Repeat from another mesh node on the same LAN. Compare the serial counters before and after. Multicast filtering, client isolation, separate VLANs and client-side caches can affect these tests.
 
+## Check repeated requests
+
+Alternate between the IP address and the hostname several times without resetting the board. Each successful request should print `HTTP test page sent` followed by `HTTP client closed`. Send lowercase `n` to check that the `HTTP` count keeps rising. Browsers may request extra resources or open idle connections, so you may see extra sends or closes.
+
+On GIGA core 4.6.0, calling `close()` on a socket returned by `accept()` releases it. Explicitly deleting it afterwards can freeze the probe after the first response.
+
 ## Interpret the results
 
 - **multicast joined** means the board joined the group. **service registered** means the library accepted the record. Verify reception from the second device.
