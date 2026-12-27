@@ -2,7 +2,6 @@
 #include <Arduino_GigaDisplayTouch.h>
 #include <Arduino_USBHostMbed5.h>
 #include <FATFileSystem.h>
-#include <WiFi.h>
 #include <arducam_dvp.h>
 #include "config.h"
 
@@ -103,24 +102,7 @@ void saveFrame() {
   lineAt(420, disk.unmount() == 0 ? result : "USB unmount failed");
 }
 
-void updateNetwork(bool retry) {
-  if (!SECRET_SSID[0]) {
-    lineAt(56, "Wi-Fi disabled");
-    return;
-  }
-  if (retry && WiFi.status() != WL_CONNECTED) {
-    lineAt(56, "Joining Wi-Fi...");
-    WiFi.begin(SECRET_SSID, SECRET_PASS);
-  }
-  if (WiFi.status() == WL_CONNECTED) {
-    IPAddress ip = WiFi.localIP();
-    char label[40];
-    snprintf(label, sizeof label, "Wi-Fi  %u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
-    lineAt(56, label);
-  } else {
-    lineAt(56, "Offline - send w to retry");
-  }
-}
+#include "Network.h"
 
 void setup() {
   Serial.begin(115200);
@@ -141,7 +123,7 @@ void setup() {
   lineAt(364, cameraReady ? "Waiting for frame" : "Camera failed - check module");
   drive.connect();  // Start host enumeration even without media.
   lineAt(420, "Ready for FAT32 USB drive");
-  updateNetwork(true);
+  network::start();
 }
 
 void loop() {
@@ -158,9 +140,10 @@ void loop() {
     Serial.println(cameraReady ? "GC2145 initialized" : "GC2145 initialization failed");
     Serial.println(haveFrame ? "Frame OK" : "No current frame");
   }
-  if (command == 'w' || millis() - lastStatus >= 5000) {
+  if (command == 'n') network::configReport();
+  if (command == 'n' || command == 'w' || millis() - lastStatus >= 250) {
     lastStatus = millis();
-    updateNetwork(command == 'w');
+    network::show(command == 'n', command == 'w');
   }
   if (drive.connected() != connected) {
     connected = drive.connected();
