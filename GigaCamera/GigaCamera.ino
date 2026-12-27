@@ -106,6 +106,8 @@ void saveFrame() {
 
 void setup() {
   Serial.begin(115200);
+  network::startBeforePeripherals();
+  Serial.println("Starting display, touch, camera and USB-A");
   pinMode(PA_15, OUTPUT);
   digitalWrite(PA_15, HIGH);  // GIGA USB-A VBUS
   screen.begin();
@@ -123,7 +125,7 @@ void setup() {
   lineAt(364, cameraReady ? "Waiting for frame" : "Camera failed - check module");
   drive.connect();  // Start host enumeration even without media.
   lineAt(420, "Ready for FAT32 USB drive");
-  network::start();
+  network::show(true);
 }
 
 void loop() {

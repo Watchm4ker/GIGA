@@ -37,11 +37,13 @@ For Wi-Fi, keep your local `GigaCamera/arduino_secrets.h` or create it with thes
 #define SECRET_PASS "your-password"
 ```
 
-Git ignores this header. Without it, preview and snapshots work offline. A normal-priority Mbed thread attempts to join once at startup and checks the connection every five seconds. The main loop handles camera, touch, USB and Serial without waiting for the radio. The sketch opens no network services.
+Git ignores this header. Without it, preview and snapshots work offline. A normal-priority Mbed thread attempts to join once before display, touch, camera and USB-A initialization. With credentials, the display can remain blank for up to 12 seconds during this test. Startup proceeds immediately on a completed attempt, including failure. After 12 seconds the sketch starts the peripherals even if the radio is busy. The same worker continues and checks the connection every five seconds. Without credentials there is no startup wait. The sketch opens no network services.
 
 ## Wi-Fi diagnostics
 
 Open Serial Monitor at 115200 baud. Send lowercase `n` for a current report, including whether the secrets header was found and whether each credential is set. Neither credential value is printed. These checks cannot verify that the values are correct.
+
+The Serial line beginning with `Before peripherals` records the first attempt before the display, touch controller, GC2145 and USB host start. Send `n` to replay it alongside the current state. If it says connected, check that the link survives peripheral startup. If it says scan pending, the scan was already waiting before those initialization calls. The worker context and linked libraries still differ from MeshProbe. The startup window does not cancel a pending driver call.
 
 - **Wi-Fi disabled** means the header was missing or the SSID was empty. Check the filename and location, then rebuild and upload.
 - **scan** runs the same 64-entry station scan as [MeshProbe](MeshProbe/README.md) before each explicit WPA2 join. Serial reports scan time, result count, number of matching entries and strongest matching signal. A negative result indicates a scan error. The sketch still tries to join if the scan fails or misses a hidden network.

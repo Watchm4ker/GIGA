@@ -21,6 +21,10 @@ static rtos::Mutex guard;
 static rtos::EventFlags requests;
 static Report shared;
 static bool running = false;
+// Written and read only by the Arduino thread. Keep the initial outcome
+// available to a Serial Monitor attached after the display has started.
+static const char *inactive = "Wi-Fi disabled";
+static char bootReport[96] = {};
 
 // Only copy plain data under the lock. No radio, display or serial calls.
 inline void publish(const Report &report) {
@@ -122,8 +126,9 @@ inline void show(bool force = false, bool retry = false) {
   static char previous[44] = {};
   static uint32_t lastAttempt = 0, lastScan = 0;
   static int lastStatus = -1;
+  if (force && bootReport[0]) Serial.println(bootReport);
   if (!running) {
-    if (force || retry) Serial.println("Wi-Fi worker inactive");
+    if (force || retry) lineAt(56, inactive);
     return;
   }
   Report r = snapshot();
@@ -189,18 +194,45 @@ inline void configReport() {
   Serial.println(SECRET_PASS[0] ? ", password set" : ", password empty");
 }
 
-inline void start() {
+// Called before any display, touch, camera or USB-A initialization.
+// Serial only here. The worker keeps running if the startup window expires.
+inline void startBeforePeripherals() {
   configReport();
-  if (!SECRET_SSID[0]) {
-    lineAt(56, "Wi-Fi disabled");
-    return;
-  }
+  if (!SECRET_SSID[0]) return;
   if (strlen(SECRET_SSID) > 32) {
-    lineAt(56, "Wi-Fi SSID exceeds 32 bytes");
+    inactive = "Wi-Fi SSID exceeds 32 bytes";
     return;
   }
   static rtos::Thread thread(osPriorityNormal, 8192, nullptr, "wifi");
   running = thread.start(worker) == osOK;
-  lineAt(56, running ? "Wi-Fi starting" : "Wi-Fi thread start failed");
+  if (!running) {
+    inactive = "Wi-Fi thread start failed";
+    return;
+  }
+
+  constexpr uint32_t windowMs = 12000;
+  const uint32_t start = millis();
+  const char *lastPhase = nullptr;
+  for (;;) {
+    const Report r = snapshot();
+    const uint32_t elapsed = millis() - start;
+    if (r.attempt && !r.phase) {
+      snprintf(bootReport, sizeof bootReport, "Before peripherals: %s (%d) in %lu ms, IP %s",
+               statusName(r.status), r.status, (unsigned long)elapsed, r.ip[0] ? r.ip : "none");
+      break;
+    }
+    if (elapsed >= windowMs) {
+      snprintf(bootReport, sizeof bootReport, "Before peripherals: %s pending at %lu ms",
+               r.phase ? r.phase : "worker start", (unsigned long)elapsed);
+      break;
+    }
+    if (r.phase && r.phase != lastPhase) {
+      Serial.print("Early Wi-Fi: ");
+      Serial.println(r.phase);
+      lastPhase = r.phase;
+    }
+    delay(20);
+  }
+  Serial.println(bootReport);
 }
 } // namespace network
