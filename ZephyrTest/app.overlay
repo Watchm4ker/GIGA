@@ -1,0 +1,56 @@
+#include <zephyr/dt-bindings/display/panel.h>
+#include <zephyr/dt-bindings/dma/stm32_dma.h>
+
+/* Arduino's GIGA wiring. Start the panel and camera after the radio. */
+&zephyr_lcd_controller {
+	zephyr,deferred-init;
+};
+&zephyr_mipi_dsi { zephyr,deferred-init; };
+&st7701 { zephyr,deferred-init; };
+&gt911 { zephyr,deferred-init; };
+
+&timers1 {
+	status = "okay";
+	st,prescaler = <0>;
+	pwm1: pwm {
+		status = "okay";
+		pinctrl-0 = <&tim1_ch3_pj9>;
+		pinctrl-names = "default";
+	};
+};
+
+&i2c4 {
+	gc2145: camera@3c {
+		compatible = "galaxycore,gc2145";
+		reg = <0x3c>;
+		zephyr,deferred-init;
+		reset-gpios = <&gpiod 4 GPIO_ACTIVE_LOW>;
+		pwdn-gpios = <&gpioa 1 GPIO_ACTIVE_LOW>;
+		port {
+			gc2145_ep_out: endpoint {
+				remote-endpoint-label = "dcmi_ep_in";
+			};
+		};
+	};
+};
+
+&dcmi {
+	status = "okay";
+	zephyr,deferred-init;
+	pinctrl-0 = <&dcmi_hsync_ph8 &dcmi_pixclk_pa6 &dcmi_vsync_pi5
+		     &dcmi_d0_ph9 &dcmi_d1_ph10 &dcmi_d2_ph11 &dcmi_d3_pg11
+		     &dcmi_d4_ph14 &dcmi_d5_pi4 &dcmi_d6_pi6 &dcmi_d7_pi7>;
+	pinctrl-names = "default";
+	dmas = <&dma2 1 75 (STM32_DMA_PERIPH_TO_MEMORY | STM32_DMA_PERIPH_NO_INC |
+		STM32_DMA_MEM_INC | STM32_DMA_PERIPH_32BITS | STM32_DMA_MEM_32BITS |
+		STM32_DMA_PRIORITY_HIGH) STM32_DMA_FIFO_FULL>;
+	port {
+		dcmi_ep_in: endpoint {
+			remote-endpoint-label = "gc2145_ep_out";
+			bus-width = <8>;
+			hsync-active = <0>;
+			vsync-active = <0>;
+			pclk-sample = <0>;
+		};
+	};
+};

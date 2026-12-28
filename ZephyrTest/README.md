@@ -1,0 +1,166 @@
+# GIGA R1 WiFi hardware test with Zephyr and VS Code
+
+Start here for a new **native Windows x64** workspace. The application runs on the STM32H747 **M7**. It exercises the GIGA Display Shield, GT911 touch controller, GC2145 camera, onboard Wi-Fi and USB-A storage together. USB-C provides programming and a serial console.
+
+The first milestone is a moving cyan bar and a repeating serial heartbeat. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
+
+**Bench status** — Both the offline and Wi-Fi-enabled configurations were cross-compiled on Linux. The host tests passed. Native Windows execution, DFU upload, the camera wiring and timing, the radio, USB host and shield still need verification on a real board. See [validation notes](VALIDATION.md).
+
+## 1. Install the Windows tools
+
+Use a regular PowerShell terminal. Start in a short, writable path outside OneDrive and outside any other west workspace. The examples use `C:\z`. A folder such as `D:\g` works too. Allow several gigabytes for the SDK and dependencies.
+
+```powershell
+winget install Microsoft.VisualStudioCode
+winget install Kitware.CMake Ninja-build.Ninja oss-winget.gperf Python.Python.3.12 Git.Git oss-winget.dtc wget 7zip.7zip
+```
+
+Close PowerShell and VS Code, then reopen PowerShell so they see the updated PATH. Check that each of these runs.
+
+```powershell
+py -3.12 --version
+git --version
+cmake --version
+ninja --version
+dtc --version
+gperf --version
+code --version
+```
+
+The [Zephyr Windows guide](https://docs.zephyrproject.org/latest/develop/getting_started/index.html) covers manual alternatives. Use the workspace commands below for this project. A separate `west init` from the generic guide would create a competing workspace.
+
+## 2. Create the workspace
+
+The repository supplies the [west manifest](../west.yml). It pins Zephyr 4.5.1 and TinyUSB 0.20.0 and selects the Zephyr modules used here. The first setup downloads Infineon's CYW4343W firmware and Murata 1DX regulatory data. Review the [Infineon firmware terms](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/zephyr/blobs/license.txt) before fetching or redistributing firmware.
+
+Use a **new, empty** directory. Keep the checkout name `GIGA`. These commands use the virtual environment directly, so no PowerShell execution-policy change is needed.
+
+```powershell
+New-Item -ItemType Directory -Path C:\z
+Set-Location C:\z
+git clone https://github.com/Watchm4ker/GIGA.git GIGA
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py setup
+```
+
+Wait for `Setup finished`. The script initializes west from the local manifest, updates modules, installs the build requirements and Python network tools, fetches two Wi-Fi resources, and installs Zephyr SDK 1.0.1 with the ARM GNU compiler. West can reuse the same SDK version if already registered. On Windows the script also downloads Arduino's x64 dfu-util 0.11-arduino6 and verifies its SHA-256 against the [Arduino package index](https://downloads.arduino.cc/packages/package_index.json).
+
+| Location | Purpose |
+| --- | --- |
+| `C:\z\.venv` and `C:\z\.west` | Workspace Python and west configuration |
+| `C:\z\zephyr` and `C:\z\modules` | Pinned upstream sources |
+| `C:\z\sdk` and `C:\z\dfu` | Fresh toolchain and Windows uploader |
+| `C:\z\GIGA\ZephyrTest` | Folder to open in VS Code |
+
+If a download fails, fix the reported tool or connectivity issue, then run the setup command again. Keep `.west` in place. Repeat setup after changing the manifest. No files inside the Zephyr installation need hand editing.
+
+## 3. Choose offline or Wi-Fi testing
+
+For a first offline test, skip the copy below. The display, touch, camera and storage checks run without credentials. Network services require the local file.
+
+For a combined test, from `C:\z` create the file once. Edit only the ignored copy in VS Code.
+
+```powershell
+Set-Location C:\z\GIGA\ZephyrTest
+if (!(Test-Path .\arduino_secrets.h)) {
+    Copy-Item .\arduino_secrets.example.h .\arduino_secrets.h
+}
+git check-ignore arduino_secrets.h
+code .
+```
+
+For offline testing, just run `Set-Location C:\z\GIGA\ZephyrTest` and `code .`. Open that exact folder for the bundled tasks to appear. Install Microsoft's **C/C++** extension if you want IntelliSense. The first build generates `build/compile_commands.json`. Skip automatic CMake configuration and kit selection. The [VS Code tasks](.vscode/tasks.json) call the project Python and west directly.
+
+In `arduino_secrets.h` set `SECRET_SSID` and `SECRET_PASS` to C string literals for a **2.4 GHz WPA2-Personal** network. Use 1–32 bytes for the SSID and 8–63 for the passphrase. Escape quotes and backslashes. The test looks only in this app folder, so an older sketch's private header stays separate. The Wi-Fi country in [prj.conf](prj.conf) defaults to Canada. Set `CONFIG_WHD_WIFI_COUNTRY` for the actual operating country before building.
+
+**Keep the local header and all build outputs private.** The passphrase goes into the compiled firmware. Neither the terminal nor the diagnostic endpoints prints it. Use a trusted test LAN with no public exposure. HTTP and CoAP here are unauthenticated, read-only health checks. They expose counters, never images, file contents or remote control. Disable port forwarding and avoid exposing this test through globally routed IPv6. mDNS is discovery only.
+
+## 4. Build without touching the board
+
+Press **Ctrl+Shift+B** to run **GIGA - Build**. The first build takes longer than subsequent builds. Look for `Image OK`, the image size and the start address `0x08040000`. The MCU can remain unplugged.
+
+The equivalent PowerShell command, from `C:\z\GIGA\ZephyrTest`, is
+
+```powershell
+..\..\.venv\Scripts\python.exe .\tools\board.py build
+```
+
+The target is `arduino_giga_r1/stm32h747xx/m7` with `--shield arduino_giga_display_shield`. The build produces `build\zephyr\zephyr.elf` and `build\zephyr\zephyr.bin`. The helper checks the board and shield configuration, stack pointer, reset vector and ELF load sections against the binary. It enforces the stock M7 slot from `0x08040000` through `0x080FFFFF`, a maximum of 786,432 bytes. The first 256 KiB are reserved for the Arduino bootloader. The M4 area starts at `0x08100000`.
+
+Use **Terminal → Run Task → GIGA - Clean build** for a new board configuration or stale cache. Adding or removing the local header automatically triggers a clean build. **GIGA - Check image** only checks the existing files.
+
+## 5. Install with the Arduino DFU bootloader
+
+**Flashing replaces the current M7 sketch.** Keep the source and local settings for any firmware you want to restore. This procedure assumes the stock Arduino GIGA bootloader and flash map.
+
+1. Disconnect power. Fit the Display Shield, the [GC2145 camera in the correct orientation](https://docs.arduino.cc/tutorials/giga-display-shield/camera-tutorial/) and the external Wi-Fi antenna. Leave the USB drive out for the first boot.
+2. Connect **USB-C** directly to the PC with a data cable. Close any serial monitor. Connect only one GIGA in bootloader mode.
+3. Double-tap **RST**. Leave **BOOT0** alone. The [GIGA board guide](https://docs.zephyrproject.org/latest/boards/arduino/giga_r1/doc/index.html) describes the separate STM32 ROM loader and its bootloader overwrite risk.
+4. Run **Terminal → Run Task → GIGA - Check DFU**. Look for exactly one `Found DFU: [2341:0366]` entry with `alt=0`. Other alternate settings on the same device are normal. This check does not write.
+5. Run **GIGA - Flash M7**. It rebuilds, checks the image and DFU target again, then downloads to internal flash at `0x08040000` with `:leave`. Keep the cable attached through completion. If the board stays in DFU after a completed transfer, press RST once.
+6. Run **GIGA - List serial ports**. The running Zephyr USB CDC device can have a different COM number from Arduino. Run **GIGA - Serial monitor**, enter that COM port, and wait up to 20 seconds. The console is 115200, 8N1. Type a single lower-case command. Exit with **Ctrl+]** before flashing again.
+
+Here is the same sequence in PowerShell. Replace `COM7` with the port shown on your PC.
+
+```powershell
+$python = '..\..\.venv\Scripts\python.exe'
+& $python .\tools\board.py dfu
+& $python .\tools\board.py flash
+& $python .\tools\board.py ports
+& $python .\tools\board.py monitor COM7
+```
+
+**If Windows cannot open the DFU device**, double-tap RST and check Device Manager → Properties → Details → Hardware IDs. For `USB\VID_2341&PID_0366` in DFU mode, [dfu-util requires a compatible WinUSB driver](https://dfu-util.sourceforge.net/). If needed, use [Zadig](https://zadig.akeo.ie/) to install WinUSB for that exact DFU interface. Leave the normal USB serial port, storage drive, USB hubs and STM32 ROM loader unchanged. If you see `0483:df11`, release BOOT0, reset normally and double-tap RST again. Never mass erase.
+
+If dfu-util reports a failure **after** `Submitting leave request`, the board may already have restarted. Check for a new serial port and the heartbeat before retrying. For recovery, double-tap RST and reflash, or upload the previous Arduino M7 sketch from its original environment. The original working camera project is preserved on [usb-exfat](https://github.com/Watchm4ker/GIGA/tree/0daf345c2d140f6ae3c68f8f905997d4cbda307c/GigaCamera).
+
+## 6. Run the bench checks
+
+Wi-Fi scans before joining by SSID. Multiple mesh BSSIDs are expected. The application gives the network worker up to 12 seconds before starting the panel, touch, camera and USB-A host. The screen can remain blank during this interval. Startup messages can precede the serial monitor. The five-second heartbeat and `i` / `n` reports are available afterwards.
+
+| Check | Expected result |
+| --- | --- |
+| Display and SDRAM | Portrait 480 × 800 panel, six bars across the top in red, green, blue, white, black and yellow. A cyan square moves along the bottom. |
+| Four indicators | Left to right, green means Wi-Fi associated, touch seen, recent camera frame and USB volume probed. Amber means pending or unavailable. |
+| `i` | Uptime increases. LCD, GT911 and GC2145 return `0` on successful initialization. Watch the frame count separately. |
+| Touch | Tap the corners and centre. Look for a magenta marker and changing serial coordinates. The live preview can redraw over a marker. Touch never writes to storage. |
+| Camera | Cover and uncover the lens. The centre preview changes, `frames` advances and the heartbeat says `live`. The GC2145 uses I²C address `0x3C` and 320 × 240 RGB565, high byte first. Use `b` to toggle byte order if colours are wrong. |
+| `n` | Look for scan and join code `0`, at least one matching entry, `link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. `-115` means pending. A dash means no preferred address yet. Repeat after a few seconds. Reset to retry a failed join. |
+| `u` | Insert a backed-up test drive in **USB-A**. Wait for `detected`, then send `u`. Expect `Read-only OK GPT FAT32` or the appropriate layout and filesystem. Enumeration alone does not prove a mount. |
+| `w` | Optional write test independent of the camera. A new `GIGA000.TST` or the next free name is created. Wait for `Readback OK` and CRC32. |
+| `s` | Optional snapshot. Requires a fresh camera frame. Wait for `Readback OK GIGA000.BMP` or the next free name. Open the 320 × 240 BMP on the PC and compare it with the preview. |
+
+Use a single directly connected mass-storage drive, LUN 0, 512-byte logical sectors, FAT32 or exFAT. Supported layouts include one primary MBR data partition, GPT with one unprotected Microsoft Basic Data partition, or a recognizable whole-volume boot sector. The GPT parser checks both headers, both table CRCs, partition bounds and overlap with the selected partition. It skips EFI and reserved partitions. TinyUSB already accounts for the last LBA.
+
+The firmware never formats media. Each insertion needs a successful `u` before a write. Both write tests create new files, close them, remount and compare CRC32 on readback. Leave the drive attached during operations. After the last successful readback, let activity stop and power down before removal. A failed write can leave a partial file. On timeout, reset and inspect the drive on a computer before retrying.
+
+## 7. Verify networking from Windows
+
+Keep the serial console open. In a **second** VS Code PowerShell terminal at `C:\z\GIGA\ZephyrTest`, start with the actual IPv4 address from `n`. The addresses below are examples. The host and board must be on the same LAN, with peer traffic allowed.
+
+```powershell
+$python = '..\..\.venv\Scripts\python.exe'
+& $python .\tools\probe.py 192.0.2.42
+& $python .\tools\probe.py giga-test.local
+& $python .\tools\probe.py --discover
+Get-NetIPInterface -AddressFamily IPv6 | Format-Table ifIndex, InterfaceAlias, ConnectionState
+& $python .\tools\probe.py 'fe80::1234:5678:abcd:ef01%12'
+```
+
+Use the **PC's** connected LAN interface index after `%`, alongside the board's actual IPv6 address. The index can belong to Ethernet even when the board uses Wi-Fi. Link-local testing does not require an IPv6 Internet connection. A successful IPv4 or hostname request alone does not establish IPv6 reachability.
+
+**GIGA - Probe host** runs the address test. **GIGA - Discover and probe** checks DNS-SD over IPv4 for `giga-test._http._tcp.local.`, verifies the advertised host and port, then tests the discovered address. The hostname test uses Windows name resolution. If numeric requests succeed while discovery fails, check Windows private-network firewall permissions for Python, multicast forwarding on the mesh and client isolation.
+
+Each run makes five fresh HTTP `GET /` requests on TCP 80 and five confirmable CoAP `GET /status` requests on UDP 5683. Expect JSON and a final `PASS`. The helper checks uptime, request counters and CoAP message IDs and tokens. You can also open [the status page](http://giga-test.local/) repeatedly. To reproduce a heavier workload, run the following while moving the camera, tapping the panel and saving one snapshot.
+
+```powershell
+& $python .\tools\probe.py 192.0.2.42 --rounds 30
+```
+
+The board passes the combined check when the moving square, live preview, heartbeat and HTTP/CoAP counts continue, the probe finishes and the saved image reads back correctly. Record the first failing step, the `i` and `n` reports and any USB error. Redact addresses if sharing publicly. Never share the secrets header or compiled image.
+
+## Project references
+
+- [Zephyr Display Shield support](https://docs.zephyrproject.org/latest/boards/shields/arduino_giga_display_shield/doc/index.html), [Arduino GIGA camera overlay](https://github.com/arduino/ArduinoCore-zephyr/blob/f07865dd32be28e92ebdc2c90311f7c6b907e98f/variants/arduino_giga_r1_stm32h747xx_m7/arduino_giga_r1_stm32h747xx_m7.overlay) and [Arduino USB host source](https://github.com/arduino-libraries/Arduino_USBHostMbed5/blob/26a190678cf9a93a9ca9b2dfb57cb63a58108ad0/src/targets/TARGET_STM/USBHALHost_STM.h) describe the hardware configuration.
+- [Project overlay](app.overlay), [firmware configuration](prj.conf) and [source](src) keep the GIGA-specific changes in the application. TinyUSB handles only USB-A, using the OTG_HS controller's embedded full-speed PHY. USB-C stays with the Zephyr CDC console. FatFs runs on the selected partition.
+- [Zephyr SDK](https://docs.zephyrproject.org/latest/develop/toolchains/zephyr_sdk.html) and [VS Code tasks](https://code.visualstudio.com/docs/debugtest/tasks) explain the build tools.

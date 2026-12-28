@@ -1,0 +1,248 @@
+#include "test.h"
+#include <zephyr/net/coap.h>
+#include <zephyr/net/dns_sd.h>
+#include <zephyr/net/net_if.h>
+#include <zephyr/net/socket.h>
+#include <zephyr/net/wifi_mgmt.h>
+#include <zephyr/sys/printk.h>
+#include <zephyr/sys/fdtable.h>
+#include <string.h>
+
+#if __has_include("../arduino_secrets.h")
+#include "../arduino_secrets.h"
+#else
+#include "../arduino_secrets.example.h"
+#endif
+
+static const uint8_t ssid[] = SECRET_SSID;
+static const uint8_t pass[] = SECRET_PASS;
+static const char txt[] = "\x06" "path=/";
+DNS_SD_REGISTER_TCP_SERVICE(giga_http, CONFIG_NET_HOSTNAME, "_http", "local", txt, 80);
+static K_SEM_DEFINE(scanned, 0, 1);
+static K_SEM_DEFINE(joined, 0, 1);
+static K_SEM_DEFINE(early, 0, 1);
+static struct net_mgmt_event_callback callback;
+static atomic_t matches, http_ok, coap_ok, listeners;
+static atomic_t scan_result = ATOMIC_INIT(-EINPROGRESS);
+static atomic_t join_result = ATOMIC_INIT(-EINPROGRESS);
+atomic_t wifi_up;
+static int64_t start;
+
+static bool configured(void)
+{
+	return sizeof(ssid) > 1 && sizeof(ssid) <= 33 && sizeof(pass) >= 9 && sizeof(pass) <= 64;
+}
+
+static void event(struct net_mgmt_event_callback *cb, uint64_t id, struct net_if *iface)
+{
+	if (iface != net_if_get_wifi_sta()) return;
+	if (id == NET_EVENT_WIFI_SCAN_RESULT) {
+		const struct wifi_scan_result *r = cb->info;
+		if (r && r->ssid_length == sizeof(ssid) - 1 &&
+		    !memcmp(r->ssid, ssid, r->ssid_length)) atomic_inc(&matches);
+	} else if (id == NET_EVENT_WIFI_SCAN_DONE) {
+		const struct wifi_status *s = cb->info;
+		atomic_set(&scan_result, s ? s->status : 0);
+		k_sem_give(&scanned);
+	} else if (id == NET_EVENT_WIFI_CONNECT_RESULT) {
+		const struct wifi_status *s = cb->info;
+		atomic_set(&join_result, s ? s->status : -EIO);
+		atomic_set(&wifi_up, (int)atomic_get(&join_result) == 0);
+		k_sem_give(&joined);
+	} else if (id == NET_EVENT_WIFI_DISCONNECT_RESULT) {
+		atomic_clear(&wifi_up);
+	}
+}
+
+void network_report(void)
+{
+	if (!configured()) {
+		printk("Offline - set local arduino_secrets.h and rebuild\n");
+		return;
+	}
+	struct net_if *iface = net_if_get_wifi_sta();
+	if (!iface || !device_is_ready(net_if_get_device(iface))) {
+		printk("No Wi-Fi interface\n");
+		return;
+	}
+	char ip4[16] = "-", ip6[46] = "-";
+	struct net_in_addr *v4 = net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED);
+	struct net_in6_addr *v6 = net_if_ipv6_get_ll(iface, NET_ADDR_PREFERRED);
+	if (v4) net_addr_ntop(NET_AF_INET, v4, ip4, sizeof(ip4));
+	if (v6) net_addr_ntop(NET_AF_INET6, v6, ip6, sizeof(ip6));
+	printk("Wi-Fi scan=%d matches=%d join=%d link=%d IPv4=%s IPv6-LL=%s\n",
+	       (int)atomic_get(&scan_result), (int)atomic_get(&matches), (int)atomic_get(&join_result),
+	       (int)atomic_get(&wifi_up), ip4, ip6);
+	printk(CONFIG_NET_HOSTNAME ".local listeners=%d/4 HTTP=%d CoAP=%d\n",
+	       (int)atomic_get(&listeners), (int)atomic_get(&http_ok), (int)atomic_get(&coap_ok));
+}
+
+static int status(char *out, size_t capacity)
+{
+	return snprintk(out, capacity,
+		"{\"board\":\"GIGA-R1\",\"uptime_ms\":%u,\"frames\":%d,\"touches\":%d,"
+		"\"mounted\":%d,\"saved\":%d,\"http\":%d,\"coap\":%d}\n",
+		k_uptime_get_32(), (int)atomic_get(&frames), (int)atomic_get(&touches),
+		(int)atomic_get(&usb_ready), (int)atomic_get(&saved), (int)atomic_get(&http_ok), (int)atomic_get(&coap_ok));
+}
+
+static int listen_on(bool ipv6, bool tcp)
+{
+	int fd = zsock_socket(ipv6 ? NET_AF_INET6 : NET_AF_INET,
+			      tcp ? NET_SOCK_STREAM : NET_SOCK_DGRAM,
+			      tcp ? NET_IPPROTO_TCP : NET_IPPROTO_UDP);
+	uint16_t port = htons(tcp ? 80 : 5683);
+	int rc = -1;
+	if (fd < 0) goto fail;
+	if (ipv6) {
+		int yes = 1;
+		struct net_sockaddr_in6 a = {.sin6_family = NET_AF_INET6, .sin6_port = port};
+		if (zsock_setsockopt(fd, NET_IPPROTO_IPV6, ZSOCK_IPV6_V6ONLY, &yes, sizeof(yes)))
+			goto fail;
+		rc = zsock_bind(fd, (struct net_sockaddr *)&a, sizeof(a));
+	} else {
+		struct net_sockaddr_in a = {.sin_family = NET_AF_INET, .sin_port = port};
+		rc = zsock_bind(fd, (struct net_sockaddr *)&a, sizeof(a));
+	}
+	if (!rc && (!tcp || (!zsock_listen(fd, 2) &&
+	    !zsock_fcntl(fd, ZVFS_F_SETFL, ZVFS_O_NONBLOCK)))) {
+		atomic_inc(&listeners);
+		return fd;
+	}
+fail:
+	printk("IPv%d port %d listener failed errno=%d\n", ipv6 ? 6 : 4, ntohs(port), errno);
+	if (fd >= 0) zsock_close(fd);
+	return -1;
+}
+
+/* Cap both the total header size and the time any single client can occupy us. */
+static void http(int server)
+{
+	int fd = zsock_accept(server, NULL, NULL);
+	if (fd < 0) return;
+	char request[1024], body[192], reply[384];
+	size_t used = 0;
+	int64_t until = k_uptime_get() + 1400;
+	while (used < sizeof(request) - 1 && k_uptime_get() < until) {
+		int n = zsock_recv(fd, request + used, sizeof(request) - 1 - used, ZSOCK_MSG_DONTWAIT);
+		if (n < 0 && errno == EAGAIN) {
+			k_msleep(10);
+			continue;
+		}
+		if (n <= 0) break;
+		used += n;
+		request[used] = 0;
+		if (!strstr(request, "\r\n\r\n")) continue;
+		bool ok = !strncmp(request, "GET / HTTP/1.", 13);
+		int len = ok ? status(body, sizeof(body)) : 0;
+		if (len < 0 || len >= sizeof(body)) break;
+		int size = snprintk(reply, sizeof(reply),
+			"HTTP/1.1 %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n"
+			"Connection: close\r\nContent-Length: %d\r\n\r\n%s",
+			ok ? "200 OK" : "404 Not Found", len, ok ? body : "");
+		if (size > 0 && size < sizeof(reply) &&
+		    zsock_send(fd, reply, size, ZSOCK_MSG_DONTWAIT) == size && ok)
+			atomic_inc(&http_ok);
+		break;
+	}
+	zsock_close(fd);
+}
+
+/* A single, read-only confirmable CoAP resource. No remote actions. */
+static void coap(int fd)
+{
+	struct net_sockaddr_storage peer;
+	net_socklen_t addrlen = sizeof(peer);
+	uint8_t buf[256], out[256];
+	struct coap_packet req, ack;
+	struct coap_option path[2];
+	char body[192];
+	int n = zsock_recvfrom(fd, buf, sizeof(buf), ZSOCK_MSG_DONTWAIT,
+			       (struct net_sockaddr *)&peer, &addrlen);
+	if (n <= 0 || n >= sizeof(buf) || coap_packet_parse(&req, buf, n, NULL, 0) ||
+	    coap_header_get_version(&req) != 1 || coap_header_get_type(&req) != COAP_TYPE_CON ||
+	    coap_header_get_code(&req) != COAP_METHOD_GET ||
+	    coap_find_options(&req, COAP_OPTION_URI_PATH, path, 2) != 1 ||
+	    path[0].len != 6 || memcmp(path[0].value, "status", 6)) return;
+	n = status(body, sizeof(body));
+	if (n < 0 || n >= sizeof(body) ||
+	    coap_ack_init(&ack, &req, out, sizeof(out), COAP_RESPONSE_CODE_CONTENT) ||
+	    coap_append_option_int(&ack, COAP_OPTION_CONTENT_FORMAT, COAP_CONTENT_FORMAT_APP_JSON) ||
+	    coap_packet_append_payload_marker(&ack) ||
+	    coap_packet_append_payload(&ack, (const uint8_t *)body, n)) return;
+	if (zsock_sendto(fd, out, ack.offset, ZSOCK_MSG_DONTWAIT,
+			 (struct net_sockaddr *)&peer, addrlen) == ack.offset) atomic_inc(&coap_ok);
+}
+
+static void worker(void *a, void *b, void *c)
+{
+	struct net_if *iface = net_if_get_wifi_sta();
+	if (!iface || !device_is_ready(net_if_get_device(iface))) goto done;
+	net_mgmt_init_event_callback(&callback, event, NET_EVENT_WIFI_SCAN_RESULT |
+		NET_EVENT_WIFI_SCAN_DONE | NET_EVENT_WIFI_CONNECT_RESULT |
+		NET_EVENT_WIFI_DISCONNECT_RESULT);
+	net_mgmt_add_event_callback(&callback);
+	int rc = net_if_up(iface);
+	if (rc && rc != -EALREADY) {
+		printk("Interface up error %d\n", rc);
+		goto done;
+	}
+	rc = net_mgmt(NET_REQUEST_WIFI_SCAN, iface, NULL, 0);
+	if (rc || k_sem_take(&scanned, K_SECONDS(12))) {
+		atomic_set(&scan_result, rc ? rc : -ETIMEDOUT);
+	}
+	/* Join by SSID. Multiple mesh nodes with the same name are expected. */
+	struct wifi_connect_req_params join = {
+		.ssid = ssid, .ssid_length = sizeof(ssid) - 1,
+		.psk = pass, .psk_length = sizeof(pass) - 1,
+		.security = WIFI_SECURITY_TYPE_PSK, .channel = WIFI_CHANNEL_ANY,
+		.band = WIFI_FREQ_BAND_UNKNOWN, .mfp = WIFI_MFP_OPTIONAL, .timeout = 12,
+	};
+	rc = net_mgmt(NET_REQUEST_WIFI_CONNECT, iface, &join, sizeof(join));
+	if (rc || k_sem_take(&joined, K_SECONDS(15))) {
+		atomic_set(&join_result, rc ? rc : -ETIMEDOUT);
+		goto done;
+	}
+	if (!(int)atomic_get(&wifi_up)) goto done;
+
+	/* WIFI_STA_AUTO_DHCPV4 starts DHCP. IPv6 works even without a DHCP lease. */
+	struct zsock_pollfd p[4];
+	for (int i = 0; i < 4; i++) {
+		p[i] = (struct zsock_pollfd){.fd = listen_on(i & 1, i < 2), .events = ZSOCK_POLLIN};
+	}
+	while (k_uptime_get() - start < 11500 &&
+	       !net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED)) k_msleep(100);
+	k_sem_give(&early);
+	while ((int)atomic_get(&wifi_up)) {
+		if (zsock_poll(p, 4, 200) <= 0) {
+			k_msleep(5);
+			continue;
+		}
+		for (int i = 0; i < 4; i++) {
+			if (!(p[i].revents & ZSOCK_POLLIN)) continue;
+			if (i < 2) http(p[i].fd);
+			else coap(p[i].fd);
+		}
+	}
+	for (int i = 0; i < 4; i++) if (p[i].fd >= 0) zsock_close(p[i].fd);
+	atomic_clear(&listeners);
+done:
+	k_sem_give(&early);
+}
+
+static K_THREAD_STACK_DEFINE(stack, 6144);
+static struct k_thread thread;
+
+void network_start(void)
+{
+	if (!configured()) {
+		printk("Offline - check arduino_secrets.h (SSID 1-32, WPA2 passphrase 8-63 bytes)\n");
+		return;
+	}
+	start = k_uptime_get();
+	k_thread_create(&thread, stack, K_THREAD_STACK_SIZEOF(stack), worker,
+			NULL, NULL, NULL, 5, 0, K_NO_WAIT);
+	int rc = k_sem_take(&early, K_SECONDS(12));
+	printk("Early Wi-Fi %s after %u ms\n", rc ? "pending" : "finished",
+	       (uint32_t)(k_uptime_get() - start));
+}

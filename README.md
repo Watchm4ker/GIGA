@@ -2,6 +2,10 @@
 
 Preview a 320 × 240 RGB565 colour camera feed on the GIGA Display Shield. Tap anywhere to save a frame to a USB drive. The status lines show Wi-Fi, camera and storage activity. Images stay on the device and USB drive.
 
+## Native Zephyr prototype
+
+For a fresh Windows and VS Code workspace, follow the [ZephyrTest setup and bench guide](ZephyrTest/README.md). It includes M7 firmware, guarded USB-C flashing, display and GC2145 tests, GPT/FAT32/exFAT storage checks, and dual-stack HTTP, CoAP and mDNS diagnostics. The instructions below apply to the original Arduino sketch.
+
 ## Hardware
 
 | Component | Project settings |

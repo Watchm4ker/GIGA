@@ -1,0 +1,118 @@
+"""Run in the ZephyrTest folder after a build. No serial port or board required."""
+import json
+from pathlib import Path
+import shutil
+import socket
+import struct
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import board
+import probe
+
+
+class Guard(unittest.TestCase):
+    def test_dfu_identity(self):
+        good = 'Found DFU: [2341:0366] ver=0200, devnum=1, cfg=1, intf=0, alt=0, name="Flash"\n'
+        board.one_giga(good + good.replace("alt=0", "alt=1"))
+        for bad in ["", good + good, good.replace("2341:0366", "0483:df11"),
+                    good.replace("alt=0", "alt=1"), good.replace("Found DFU", "Found Runtime")]:
+            with self.assertRaises(SystemExit):
+                board.one_giga(bad)
+
+    def test_flash_arguments(self):
+        # Never invoke an actual uploader here.
+        listing = type("Listing", (), {"stdout": "Found DFU: [2341:0366] alt=0,",
+                                      "check_returncode": lambda self: None})()
+        with patch.object(board, "build", return_value="test.bin"), \
+             patch.object(board, "dfu_tool", return_value="uploader"), \
+             patch.object(board.subprocess, "run", return_value=listing) as cmd:
+            board.dfu(True)
+            self.assertEqual(cmd.call_args.args[0],
+                             ("uploader", "-d", ",2341:0366", "-a", "0", "-s",
+                              "0x08040000:leave", "-D", "test.bin"))
+
+    @unittest.skipUnless((board.OUT / "zephyr.bin").exists(), "Build firmware first")
+    def test_image(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in [".config", "zephyr.bin", "zephyr.elf"]:
+                shutil.copy(board.OUT / name, root)
+            binary = board.check_image(root)
+            original = binary.read_bytes()
+            for broken in [b"", original + bytes(board.END - board.START),
+                           struct.pack("<II", 0x24001000, 0x08000001) + original[8:],
+                           original[:-1] + bytes([original[-1] ^ 1])]:
+                binary.write_bytes(broken)
+                with self.assertRaises(SystemExit):
+                    board.check_image(root)
+            binary.write_bytes(original)
+            (root / ".config").write_text("CONFIG_USE_DT_CODE_PARTITION=y\n")
+            with self.assertRaises(SystemExit):
+                board.check_image(root)
+
+    def test_tasks(self):
+        tasks = json.loads((board.APP / ".vscode/tasks.json").read_text())["tasks"]
+        for task in tasks:
+            self.assertTrue((board.APP / task["args"][0]).exists())
+            if task.get("group", {}).get("isDefault"):
+                self.assertEqual(task["args"][1], "build")
+
+
+class Network(unittest.TestCase):
+    def test_bad_counter(self):
+        with patch.object(probe, "http", return_value={"uptime_ms": 1, "http": 0}), \
+             patch.object(probe, "coap", return_value={"uptime_ms": 2, "http": 0}):
+            with self.assertRaises(ValueError):
+                probe.exercise("localhost", 1)
+
+    def check_protocols(self, family, host):
+        counters = dict(board="GIGA-R1", uptime_ms=1, frames=1, touches=0, mounted=0,
+                        saved=0, http=0, coap=0)
+        with socket.socket(family, socket.SOCK_STREAM) as tcp, \
+             socket.socket(family, socket.SOCK_DGRAM) as udp:
+            tcp.bind((host, 0))
+            tcp.listen()
+            tcp.settimeout(3)
+            udp.bind((host, 0))
+            udp.settimeout(3)
+
+            def serve():
+                for _ in range(3):
+                    with tcp.accept()[0] as client:
+                        client.settimeout(3)
+                        if not client.recv(512).startswith(b"GET / HTTP/1.1"):
+                            return
+                        body = json.dumps(counters).encode()
+                        client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: " +
+                                       str(len(body)).encode() + b"\r\n\r\n" + body)
+                        counters["http"] += 1
+                    request, address = udp.recvfrom(512)
+                    if request[:2] != b"\x44\x01" or request[8:] != b"\xb6status":
+                        return
+                    udp.sendto(b"\x64\x45" + request[2:8] + b"\xc1\x32\xff" +
+                               json.dumps(counters).encode(), address)
+                    counters["coap"] += 1
+
+            responder = Thread(target=serve, daemon=True)
+            responder.start()
+            for i in range(3):
+                self.assertEqual(probe.http(host, tcp.getsockname()[1])["http"], i)
+                self.assertEqual(probe.coap(host, udp.getsockname()[1])["coap"], i)
+            responder.join(timeout=3)
+            self.assertFalse(responder.is_alive())
+
+    def test_ipv4(self):
+        self.check_protocols(socket.AF_INET, "127.0.0.1")
+
+    @unittest.skipUnless(socket.has_ipv6, "IPv6 not available")
+    def test_ipv6(self):
+        self.check_protocols(socket.AF_INET6, "::1")
+
+
+if __name__ == "__main__":
+    unittest.main()
