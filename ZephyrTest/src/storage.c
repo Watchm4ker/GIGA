@@ -5,6 +5,7 @@
 #include <tusb.h>
 #include <string.h>
 
+BUILD_ASSERT(!IS_ENABLED(CONFIG_DCACHE), "USB-A DMA buffers require cache maintenance if enabled");
 K_MSGQ_DEFINE(commands, 1, 1, 1);
 static K_THREAD_STACK_DEFINE(stack, 7168);
 static struct k_thread thread;
@@ -14,12 +15,25 @@ static bool failed, busy, success;
 static uint8_t __aligned(32) bounce[IO_BYTES];
 static uint16_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) snapshot[WIDTH * HEIGHT];
 atomic_t usb_ready, saved;
-enum { STARTING, NO_DRIVE, DETECTED, INIT_ERROR, TIMEOUT };
+enum { STARTING, NO_DRIVE, DETECTED, INIT_ERROR, TIMEOUT, IO_ERROR };
 static atomic_t state;
+enum msc_phase { COMMAND, DATA, STATUS };
+static struct {
+	enum msc_phase phase;
+	bool write;
+	uint32_t sector, count, bytes, start;
+} io;
+
+static bool usb_dma(void)
+{
+	return (USB1_OTG_HS->GAHBCFG & USB_OTG_GAHBCFG_DMAEN) != 0;
+}
 
 const char *storage_state(void)
 {
-	static const char *const names[] = {"starting", "no-drive", "detected", "init-error", "timeout"};
+	static const char *const names[] = {
+		"starting", "no-drive", "detected", "init-error", "timeout", "io-error"
+	};
 	return atomic_get(&usb_ready) ? "mounted" : names[atomic_get(&state)];
 }
 
@@ -71,11 +85,53 @@ void tuh_msc_umount_cb(uint8_t addr)
 
 static bool complete(uint8_t addr, const tuh_msc_complete_data_t *cb)
 {
-	success = addr == device && cb->csw && cb->csw->signature == MSC_CSW_SIGNATURE &&
+	success = busy && !failed && addr == device && cb->cbw && cb->csw &&
+		  cb->csw->signature == MSC_CSW_SIGNATURE &&
 		  cb->csw->tag == cb->cbw->tag && cb->csw->status == MSC_CSW_STATUS_PASSED &&
 		  cb->csw->data_residue == 0;
+	if (!success && cb->csw)
+		printk("USB-A CSW status=%u residue=%u\n", cb->csw->status,
+		       (unsigned)cb->csw->data_residue);
 	busy = false;
 	return true;
+}
+
+static void stop_io(const char *reason, bool timeout)
+{
+	static const char *const phases[] = {"command", "data", "status"};
+	/* Never reuse bounce or submit another command after ambiguous completion. */
+	failed = true;
+	busy = false;
+	atomic_clear(&usb_ready);
+	atomic_set(&state, timeout ? TIMEOUT : IO_ERROR);
+	printk("USB-A %s %s LBA=%u blocks=%u bytes=%u phase=%s file=%s elapsed=%u ms DMA=%d\n",
+	       reason, io.write ? "WRITE10" : "READ10", io.sector, io.count, io.bytes,
+	       phases[io.phase], media_activity(), k_uptime_get_32() - io.start, usb_dma());
+	printk("USB-A stopped. Reset before another probe. Check the drive before writing.\n");
+}
+
+/* TinyUSB 0.20 advances to status even after an unsuccessful data phase.
+ * Check all three completions for our READ/WRITE(10) commands. Enumeration
+ * and other class traffic continue through the original callback.
+ */
+extern __typeof__(msch_xfer_cb) __real_msch_xfer_cb;
+bool __wrap_msch_xfer_cb(uint8_t addr, uint8_t ep, xfer_result_t result, uint32_t length)
+{
+	if (failed) return false;
+	if (!busy || addr != device) return __real_msch_xfer_cb(addr, ep, result, length);
+	bool in = io.phase == STATUS || (io.phase == DATA && !io.write);
+	uint32_t expected = io.phase == COMMAND ? sizeof(msc_cbw_t) :
+			    io.phase == DATA ? io.bytes : sizeof(msc_csw_t);
+	if (result != XFER_RESULT_SUCCESS || length != expected || !!(ep & TUSB_DIR_IN_MASK) != in) {
+		printk("USB-A endpoint=%02x result=%d received=%u expected=%u\n",
+		       ep, result, length, expected);
+		stop_io("transfer error", false);
+		return false;
+	}
+	bool ok = __real_msch_xfer_cb(addr, ep, result, length);
+	if (!ok) stop_io("stage rejected", false);
+	else if (busy && io.phase != STATUS) io.phase++;
+	return ok;
 }
 
 bool media_connected(void)
@@ -88,26 +144,37 @@ bool media_transfer(uint32_t sector, uint8_t *dst, const uint8_t *src, unsigned 
 	if (!media_connected() || !count) return false;
 	uint32_t bytes = tuh_msc_get_block_size(device, 0);
 	if (!bytes || count > sizeof(bounce) / bytes) return false;
+	io.phase = COMMAND;
+	io.write = src != NULL;
+	io.sector = sector;
+	io.count = count;
+	io.bytes = bytes * count;
+	io.start = k_uptime_get_32();
 	busy = true;
 	success = false;
 	if (src) memcpy(bounce, src, count * bytes);
 	bool sent = src ? tuh_msc_write10(device, 0, bounce, sector, count, complete, 0)
 			: tuh_msc_read10(device, 0, bounce, sector, count, complete, 0);
-	if (!sent) return false;
-	int64_t end = k_uptime_get() + 4000;
+	if (!sent) {
+		stop_io("submission failed", false);
+		return false;
+	}
+	/* Allow a longer programming pause on flash media, with a hard stop. */
+	uint32_t limit_ms = src ? 10000 : 4000;
 	while (busy && media_connected()) {
 		tuh_task_ext(0, false);
-		if (busy && k_uptime_get() >= end) {
-			/* A late completion must never target a reused application buffer. */
-			failed = true;
-			atomic_set(&state, TIMEOUT);
-			atomic_clear(&usb_ready);
-			printk("USB-A timeout, reset before retrying\n");
+		if (busy && k_uptime_get_32() - io.start >= limit_ms) {
+			stop_io("timeout", true);
 			return false;
 		}
 		if (busy) k_msleep(1);
 	}
-	if (!media_connected() || !success) return false;
+	busy = false;
+	if (!media_connected()) return false;
+	if (!success) {
+		stop_io("bad status", false);
+		return false;
+	}
 	if (dst) memcpy(dst, bounce, count * bytes);
 	return true;
 }
@@ -121,12 +188,15 @@ static void worker(void *a, void *b, void *c)
 	}
 	atomic_set(&state, NO_DRIVE);
 	while (true) {
-		tuh_task_ext(0, false);
+		if (!failed) tuh_task_ext(0, false);
 		char cmd;
 		if (!k_msgq_get(&commands, &cmd, K_NO_WAIT)) {
-			if (cmd == 'u') {
+			if (failed) {
+				printk("USB-A stopped. Reset the GIGA before another probe.\n");
+			} else if (cmd == 'u') {
 				atomic_clear(&usb_ready);
 				session = insertion;
+				printk("USB-A v3 DMA=%d write-limit=1 sector\n", usb_dma());
 				if (!media_connected()) {
 					printk("Connect an exFAT or FAT32 USB drive and send u\n");
 				} else if (media_probe(tuh_msc_get_block_count(device, 0),

@@ -23,6 +23,7 @@ target_sources(app PRIVATE src/radio.c)
 set_property(SOURCE src/radio.c APPEND PROPERTY INCLUDE_DIRECTORIES "${ZEPHYR_BASE}")
 target_compile_options(subsys__sd PRIVATE "-include${CMAKE_CURRENT_SOURCE_DIR}/src/sdio_request.h")
 foreach(fn airoc_wifi_power_on sd_init sdio_card_init sdio_init_func sdio_set_block_size
-           whd_init whd_bus_sdio_attach whd_wifi_on)
+           whd_init whd_bus_sdio_attach whd_wifi_on whd_get_resource_block
+           whd_bus_transfer_backplane_bytes msch_xfer_cb)
   target_link_options(app PUBLIC "-Wl,--wrap=${fn}")
 endforeach()

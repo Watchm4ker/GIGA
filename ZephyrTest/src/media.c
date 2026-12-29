@@ -20,6 +20,9 @@ static uint32_t sector_size;
 /* Reuse the readback buffer for partition discovery. No 4 KiB stack frames. */
 static uint8_t data[IO_BYTES];
 _Static_assert(FF_MIN_SS == 512 && FF_MAX_SS == IO_BYTES, "FatFs and USB sector limits");
+static const char *activity = "idle";
+
+const char *media_activity(void) { return activity; }
 
 static void put16(uint16_t value, uint8_t *p)
 {
@@ -51,6 +54,8 @@ static DRESULT blocks(BYTE drive, BYTE *dst, const BYTE *src, LBA_t sector, UINT
 	if (!count || sector >= volume.count || count > volume.count - sector) return RES_PARERR;
 	while (count) {
 		UINT n = count < IO_BYTES / sector_size ? count : IO_BYTES / sector_size;
+		/* Keep each WRITE(10) to a single native sector during bring-up. */
+		if (src) n = 1;
 		if (!media_transfer(volume.start + sector, dst, src, n)) return RES_ERROR;
 		if (dst) dst += sector_size * n;
 		if (src) src += sector_size * n;
@@ -96,6 +101,7 @@ static bool mount(void)
 
 bool media_probe(uint32_t sectors, uint32_t sector_bytes)
 {
+	activity = "probe";
 	verified = false;
 	writing = false;
 	volume = (struct volume){0};
@@ -162,6 +168,7 @@ static bool write_file(const uint16_t *snapshot)
 	uint32_t crc = crc_update(UINT32_MAX, data, head);
 	if (image) crc = crc_update(crc, (const uint8_t *)snapshot, FRAME_BYTES);
 
+	activity = "create";
 	writing = true;
 	FRESULT rc = FR_EXIST;
 	for (int i = 0; i < 1000 && rc == FR_EXIST; i++) {
@@ -172,12 +179,18 @@ static bool write_file(const uint16_t *snapshot)
 		printk("New file error=%d\n", rc);
 		return false;
 	}
+	activity = image ? "bmp-header" : "test-data";
 	bool ok = !f_write(&file, data, head, &n) && n == head;
-	if (image && ok)
+	if (image && ok) {
+		activity = "pixels";
 		ok = !f_write(&file, snapshot, FRAME_BYTES, &n) && n == FRAME_BYTES;
+	}
+	activity = "close";
 	if (f_close(&file) || !ok) return false;
 	writing = false;
+	activity = "remount";
 	if (!mount() || f_open(&file, name, FA_READ)) return false;
+	activity = "readback";
 	uint32_t check = UINT32_MAX;
 	ok = f_size(&file) == size;
 	while (size && ok) {

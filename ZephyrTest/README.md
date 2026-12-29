@@ -4,7 +4,7 @@ Start here for a new **native Windows x64** workspace. The application runs on t
 
 The first milestone is a moving cyan bar and a repeating serial heartbeat. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
 
-**Bench status** — Both the offline and Wi-Fi-enabled configurations were cross-compiled on Linux. The host tests passed. Native Windows execution, DFU upload, the camera wiring and timing, the radio, USB host and shield still need verification on a real board. See [validation notes](VALIDATION.md).
+**Bench status** — The previous image initialized the LCD, GT911 and GC2145, captured live frames and mounted a GPT exFAT stick read-only. Radio startup and a USB transfer during saving timed out. The v3 changes below passed host tests and both M7 builds. Repeat the hardware checks before relying on writes or networking. See [validation notes](VALIDATION.md).
 
 ## 1. Install the Windows tools
 
@@ -139,7 +139,7 @@ Wi-Fi scans before joining by SSID. Multiple mesh BSSIDs are expected. The appli
 | `i` | Uptime increases. LCD, GT911 and GC2145 return `0` on successful initialization. Watch the frame count separately. |
 | Touch | Tap the corners and centre. Look for a magenta marker and changing serial coordinates. The live preview can redraw over a marker. Touch never writes to storage. |
 | Camera | Cover and uncover the lens. The centre preview changes, `frames` advances and the heartbeat says `live`. The GC2145 uses I²C address `0x3C` and 320 × 240 RGB565, high byte first. Use `b` to toggle byte order if colours are wrong. |
-| `n` | Check `GIGA radio v2` first. With credentials, look for `up=0 scan=0`, at least one matching entry, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. `-115` means pending or not attempted. A dash means no preferred address yet. Repeat after a few seconds. Reset to retry a failed join. |
+| `n` | Check `GIGA radio v3` first. With credentials, look for `up=0 scan=0`, at least one matching entry, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. `-115` means pending or not attempted. A dash means no preferred address yet. Repeat after a few seconds. Reset to retry a failed join. |
 | `u` | Insert a backed-up **exFAT** test drive in USB-A. Wait for `detected` and send `u`. Look for `Read-only OK GPT exFAT`, `Read-only OK MBR exFAT` or `Read-only OK unpartitioned exFAT`, followed by the sector and cluster sizes. FAT32 still works with the same commands. |
 | `w` | Optional write test independent of the camera. A new `GIGA000.TST` or the next free name is created. Wait for `Readback OK` and CRC32. |
 | `s` | Optional snapshot. Requires a fresh camera frame. Wait for `Readback OK GIGA000.BMP` or the next free name. Open the 320 × 240 BMP on the PC and compare it with the preview. |
@@ -149,8 +149,8 @@ Wi-Fi scans before joining by SSID. Multiple mesh BSSIDs are expected. The appli
 Leave the drive formatted as exFAT. The same build includes exFAT and FAT32. No extra library or VS Code setting is needed. Set aside any failing drive and copy off important data while it is still readable. Use a healthy, backed-up stick for testing.
 
 1. Connect a single USB mass-storage device directly to USB-A. Run `u` on each insertion. The probe checks the partition map, filesystem and root directory without writing. It can run while Wi-Fi is unavailable.
-2. Check the two size values. For example, `sector bytes=512 cluster bytes=131072` is a 512-byte logical sector with a 128 KiB allocation unit. The USB and filesystem sector sizes must agree. A large allocation unit is fine.
-3. After `Read-only OK`, send `w` for a new 4 KiB test file. Wait for `Readback OK`. When the camera has a live frame, `s` saves a separate BMP. Check both files on the PC after powering down.
+2. Look for `USB-A v3 DMA=1 write-limit=1 sector`. Check the two size values. The tested drive reported `sector bytes=512 cluster bytes=32768`, a 512-byte logical sector with 32 KiB allocation units. If you see `DMA=0`, save the probe report before attempting any write. The controller is still using its previous transfer path.
+3. After `Read-only OK`, send `w` for a new 4 KiB test file. Wait for `Readback OK`. Only then try `s` with the live camera. Wait for the BMP readback, let activity stop, power down and check both files on the PC.
 
 If the probe reports a dirty exFAT volume or media failure, it blocks writes and leaves the flags intact. Preserve the data on a computer before any repairs. For troubleshooting, capture the `USB-A enumerated` line and the full `u` result.
 
@@ -158,9 +158,17 @@ The test supports LUN 0, 512/1024/2048/4096-byte logical sectors and a 32-bit se
 
 The firmware never formats media. Each insertion needs a successful `u` before a write. Both write tests create new files, close them, remount and compare CRC32 on readback. Leave the drive attached during operations. After the last successful readback, let activity stop and power down before removal. A failed write can leave a partial file. On timeout, reset and inspect the drive on a computer before retrying.
 
-### If `n` reported `No Wi-Fi interface`
+### After a USB timeout
 
-The old message meant the SSID and passphrase lengths passed the local checks, but the network worker could not find a ready Wi-Fi interface. It had no opportunity to try the credentials or choose a mesh node. Keep the local header and existing SDK.
+A successful `u` verifies the layout and a root-directory read. A save can still fail while reading metadata, writing, closing or checking the file. After a timeout, further commands are locked out until reset. The older prompt to connect a drive after a timeout was misleading.
+
+- Let activity stop and power down before disconnecting. On a PC, copy important files off the stick. Close open files and run `chkdsk X:` from an elevated terminal with the correct drive letter. This [status check](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/chkdsk) requests no repairs. A failed save can leave a partial file. Use a different backed-up test stick if errors appear.
+- Record the complete `USB-A` lines including `READ10` or `WRITE10`, logical block number, phase (command, data or status), file operation and elapsed milliseconds. The firmware does not automatically retry an uncertain write.
+- The [pinned TinyUSB 0.20.0 host driver](https://github.com/hathach/tinyusb/blob/3af1bec1a9161ee8dec29487831f7ac7ade9e189/src/portable/synopsys/dwc2/hcd_dwc2.c#L885-L918) samples transmit FIFO space once before queuing multiple packets. The v3 build requests internal DMA on USB-A to bypass this loop, limits each write command to one logical sector and checks each transfer phase. The command deadlines are 4 seconds for reads and 10 seconds for writes. The earlier log cannot establish which phase stalled.
+
+### Updating after a radio or storage failure
+
+Keep the local credentials header and existing SDK. If `n` reported `No Wi-Fi interface` or `AIROC=-11` with `wifi=0`, the scan and join have not run. The v2 result `stage=whd-on WHD=0xffffff8c` together with `last=CMD53/-116` identifies a timeout waiting for [SDIO transfer completion](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1646-L1661). The two numbers encode the same error. Keep the mesh settings unchanged.
 
 For a workspace at `N:\Zephyr`, close the monitor and update the firmware from PowerShell.
 
@@ -170,16 +178,20 @@ git -C .\GIGA pull --ff-only
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py clean-build
 ```
 
-After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Type `n` twice a few seconds apart. The first three lines are available even on an offline build. If the old one-line message persists, verify that you flashed the rebuilt image and opened the correct COM port.
+After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Type `n` twice a few seconds apart. The startup diagnostics are available even on an offline build. If the v3 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
 
 | Report | What to check |
 | --- | --- |
-| `GIGA radio v2` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
+| `GIGA radio v3` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
 | `Startup` | Last recorded stage of power-up, card detection, function setup, block size or Wi-Fi Host Driver (WHD) startup. If `AIROC=-11`, use `stage`, `function`, `rc` and the hexadecimal `WHD` result to narrow down the failure. `function=-1` means no specific SDIO function applies. |
+| `WHD confirmed bytes` | Bytes for which the driver returned success during firmware and NVRAM transfer. The pinned 1DX resources contain 421421 and 634 bytes respectively. A partial count narrows down the failure. Full counts alone do not establish successful radio startup. |
+| `CMD53 failure` | Appears after an extended transfer error. Save the direction, SDIO function, block or byte mode, length and elapsed time. No transfer payload is printed. |
 | `SDIO` | `target` is the requested clock at the end of card initialization. CMD5 queries the radio, CMD52 accesses registers and CMD53 transfers data. Counts include failed attempts. `last` identifies the last failed command and return code when `errors` is nonzero. The expected CMD8 probe timeout is excluded. |
 | `Wi-Fi` | `up` reports interface activation, `scan` reports discovery and `join` reports association. If `wifi=0` the worker stops before scanning. Save the whole `n` output for troubleshooting. Leave the secrets file and firmware binary private. |
 
-The test now requests 400 kHz during identification and caps transfers at 24 MHz. Both divide evenly from the GIGA's 240 MHz PLL1Q clock. The pinned [STM32 driver](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1888-L1895) rounds the divider down, so a 25 MHz request could produce 30 MHz. [Arduino's GIGA configuration](https://github.com/arduino/ArduinoCore-zephyr/blob/f07865dd32be28e92ebdc2c90311f7c6b907e98f/variants/arduino_giga_r1_stm32h747xx_m7/arduino_giga_r1_stm32h747xx_m7.conf#L168-L170) also allows 10 µs after an SDIO request for the module's internal sleep clock. This application implements the delay locally because the pinned upstream driver lacks that setting. The timing changes still need testing on the board.
+For this test, v3 reduces the SDIO transfer ceiling from 24 to 12 MHz while preserving 400 kHz identification. It splits only WHD firmware and NVRAM writes into power-of-two chunks of up to 512 bytes. It sends trailing bytes individually where needed, without padding the images or changing normal network packets. Compare the byte counters and the first error across boots. The number of CMD53 operations will change.
+
+Both clock rates divide evenly from the GIGA's 240 MHz PLL1Q clock. The pinned [STM32 driver](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1888-L1895) rounds the divider down, so a 25 MHz request could produce 30 MHz. [Arduino's GIGA configuration](https://github.com/arduino/ArduinoCore-zephyr/blob/f07865dd32be28e92ebdc2c90311f7c6b907e98f/variants/arduino_giga_r1_stm32h747xx_m7/arduino_giga_r1_stm32h747xx_m7.conf#L168-L170) also allows 10 µs after an SDIO request for the module's internal sleep clock. This application implements the delay locally because the pinned upstream driver lacks that setting. The timing changes still need testing on the board.
 
 ## 7. Verify networking from Windows
 

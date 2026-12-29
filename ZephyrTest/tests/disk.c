@@ -14,6 +14,7 @@ bool media_transfer(uint32_t lba, uint8_t *dst, const uint8_t *src, unsigned cou
 		abort();
 	if (fseek(disk, (long)lba * sector_bytes, SEEK_SET)) return false;
 	if (src) {
+		if (count != 1) abort();
 		writes++;
 		return fwrite(src, sector_bytes, count, disk) == count;
 	}

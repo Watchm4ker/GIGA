@@ -12,4 +12,5 @@ bool media_connected(void);
 bool media_transfer(uint32_t lba, uint8_t *dst, const uint8_t *src, unsigned count);
 
 bool media_probe(uint32_t sectors, uint32_t sector_bytes);
+const char *media_activity(void);
 bool media_save(const uint16_t *pixels);

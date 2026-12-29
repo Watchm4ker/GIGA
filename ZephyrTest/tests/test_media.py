@@ -183,6 +183,9 @@ class Media(unittest.TestCase):
     def test_exfat_gpt(self):
         self.check_disk("exfat", "GPT")
 
+    def test_exfat_gpt_giga(self):
+        self.check_disk("exfat", "GPT", sector=512, cluster=32768)
+
     def test_fat32_mbr(self):
         self.check_disk("fat", "MBR")
 

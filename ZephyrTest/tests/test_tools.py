@@ -78,7 +78,7 @@ class Radio(unittest.TestCase):
         source = hse * pll["mul-n"].to_num() // pll["div-m"].to_num() // pll["div-q"].to_num()
         self.assertEqual(source // (2 * bus.props["clk-div"].to_num()), 400_000)
         target = bus.props["max-bus-freq"].to_num()
-        self.assertEqual(target, 24_000_000)
+        self.assertEqual(target, 12_000_000)
         self.assertEqual(source % (2 * target), 0)
 
     def test_radio_image(self):
@@ -88,7 +88,8 @@ class Radio(unittest.TestCase):
             for name in ("giga_sdhc_request", "radio_report", "__wrap_airoc_wifi_power_on",
                          "__wrap_sd_init", "__wrap_sdio_card_init", "__wrap_sdio_init_func",
                          "__wrap_sdio_set_block_size", "__wrap_whd_init",
-                         "__wrap_whd_bus_sdio_attach", "__wrap_whd_wifi_on"):
+                         "__wrap_whd_bus_sdio_attach", "__wrap_whd_wifi_on",
+                         "__wrap_whd_get_resource_block", "__wrap_whd_bus_transfer_backplane_bytes"):
                 self.assertTrue(symbols.get_symbol_by_name(name), name)
         image = (board.OUT / "zephyr.bin").read_bytes()
         blobs = board.ROOT / "modules/hal/infineon/zephyr/blobs/img/whd/resources"
@@ -97,6 +98,25 @@ class Radio(unittest.TestCase):
             payload = (blobs / path).read_bytes()
             # Keep both the private image and the vendor data out of failure messages.
             self.assertTrue(len(payload) > 0 and payload in image, path)
+
+
+@unittest.skipUnless((board.OUT / "zephyr.elf").exists(), "Build firmware first")
+class USBHost(unittest.TestCase):
+    def test_dma_memory_and_callback(self):
+        from elftools.elf.elffile import ELFFile
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            symbols = ELFFile(f).get_section_by_name(".symtab")
+            for name in ("bounce", "_usbh_epbuf", "_msch_epbuf"):
+                buf = symbols.get_symbol_by_name(name)[0]
+                self.assertGreaterEqual(buf["st_value"], 0x24000000)
+                self.assertLessEqual(buf["st_value"] + buf["st_size"], 0x24080000)
+                self.assertEqual(buf["st_value"] % 32, 0)
+            # The class callback is a Thumb function pointer in TinyUSB's driver table.
+            table = symbols.get_symbol_by_name("usbh_class_drivers")[0]
+            hook = symbols.get_symbol_by_name("__wrap_msch_xfer_cb")[0]["st_value"]
+            start = table["st_value"] - board.START
+            image = (board.OUT / "zephyr.bin").read_bytes()
+            self.assertTrue(struct.pack("<I", hook | 1) in image[start:start + table["st_size"]])
 
 
 class Network(unittest.TestCase):

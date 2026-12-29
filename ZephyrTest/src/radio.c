@@ -8,6 +8,8 @@
 #include <zephyr/sd/sdio.h>
 #include <zephyr/sys/printk.h>
 #include <whd_wifi_api.h>
+#include <whd_resource_if.h>
+#include <bus_protocols/whd_bus_protocol_interface.h>
 #include <drivers/wifi/infineon/airoc_whd_hal_common.h>
 #include <subsys/sd/sd_init.h>
 
@@ -28,11 +30,24 @@ static struct {
 	uint32_t clock;
 } boot = {.stage = "pre-init", .function = -1};
 static atomic_t cmd5, cmd52, cmd53, errors, last_error, last_bad_cmd;
+static atomic_t fault_info, fault_ms;
+
+/* WHD supplies a resource block and synchronously copies it to the radio.
+ * Match the actual buffer, not a command number or a hard-coded address.
+ */
+static struct {
+	bool active;
+	const uint8_t *pending;
+	uint32_t size;
+	whd_resource_type_t type;
+	uint32_t firmware, nvram;
+} download;
 
 int giga_sdhc_request(const struct device *host, struct sdhc_command *cmd, struct sdhc_data *data)
 {
+	if (host != bus) return sdhc_request(host, cmd, data);
+	uint32_t start = k_uptime_get_32();
 	int rc = sdhc_request(host, cmd, data);
-	if (host != bus) return rc;
 
 	/* GIGA's radio runs from its internal sleep clock. Leave the same
 	 * gap between SDIO commands as the Arduino GIGA Zephyr variant.
@@ -46,6 +61,12 @@ int giga_sdhc_request(const struct device *host, struct sdhc_command *cmd, struc
 	}
 	/* The radio is allowed to time out on the legacy CMD8 probe. */
 	if (rc && !(cmd->opcode == SD_SEND_IF_COND && rc == -ETIMEDOUT)) {
+		if (cmd->opcode == SDIO_RW_EXTENDED && data) {
+			/* Keep direction, function, transfer mode and size only. */
+			uint32_t bytes = data->blocks * data->block_size;
+			atomic_set(&fault_info, (cmd->arg & 0xf8000000u) | (bytes & 0x07ffffffu));
+			atomic_set(&fault_ms, k_uptime_get_32() - start);
+		}
 		atomic_set(&last_bad_cmd, cmd->opcode);
 		atomic_set(&last_error, rc);
 		atomic_inc(&errors);
@@ -62,6 +83,51 @@ extern __typeof__(sdio_set_block_size) __real_sdio_set_block_size;
 extern __typeof__(whd_init) __real_whd_init;
 extern __typeof__(whd_bus_sdio_attach) __real_whd_bus_sdio_attach;
 extern __typeof__(whd_wifi_on) __real_whd_wifi_on;
+extern __typeof__(whd_get_resource_block) __real_whd_get_resource_block;
+extern __typeof__(whd_bus_transfer_backplane_bytes) __real_whd_bus_transfer_backplane_bytes;
+
+uint32_t __wrap_whd_get_resource_block(whd_driver_t driver, whd_resource_type_t type,
+				       uint32_t index, const uint8_t **data, uint32_t *size)
+{
+	uint32_t rc = __real_whd_get_resource_block(driver, type, index, data, size);
+	if (download.active && !rc &&
+	    (type == WHD_RESOURCE_WLAN_FIRMWARE || type == WHD_RESOURCE_WLAN_NVRAM)) {
+		download.pending = *data;
+		download.size = *size;
+		download.type = type;
+	}
+	return rc;
+}
+
+whd_result_t __wrap_whd_bus_transfer_backplane_bytes(whd_driver_t driver,
+		whd_bus_transfer_direction_t direction, uint32_t address, uint32_t size, uint8_t *data)
+{
+	if (!download.active || direction != BUS_WRITE || !download.pending ||
+	    data != download.pending || !size || size > download.size) {
+		return __real_whd_bus_transfer_backplane_bytes(driver, direction, address, size, data);
+	}
+	download.pending = NULL;
+	uint32_t *sent = download.type == WHD_RESOURCE_WLAN_FIRMWARE ?
+			 &download.firmware : &download.nvram;
+
+	/* Keep CMD53 writes in power-of-two chunks of 4..512 bytes. WHD
+	 * uses CMD52 for individual trailing bytes. Preserve every byte and
+	 * never replay a write whose completion status is unknown.
+	 */
+	while (size) {
+		uint32_t n = 512;
+		while (n > size) n >>= 1;
+		if (n < 4) n = 1;
+		whd_result_t rc = __real_whd_bus_transfer_backplane_bytes(driver, direction,
+									 address, n, data);
+		if (rc) return rc;
+		*sent += n;
+		address += n;
+		data += n;
+		size -= n;
+	}
+	return WHD_SUCCESS;
+}
 
 int __wrap_airoc_wifi_power_on(const struct device *dev)
 {
@@ -136,7 +202,10 @@ whd_result_t __wrap_whd_bus_sdio_attach(whd_driver_t driver, whd_sdio_config_t *
 whd_result_t __wrap_whd_wifi_on(whd_driver_t driver, whd_interface_t *iface)
 {
 	boot.stage = "whd-on";
+	download.active = true;
 	boot.whd = __real_whd_wifi_on(driver, iface);
+	download.active = false;
+	download.pending = NULL;
 	return boot.whd;
 }
 
@@ -156,13 +225,23 @@ struct net_if *radio_iface(void)
 void radio_report(void)
 {
 	struct net_if *iface = net_if_lookup_by_dev(radio);
-	printk("GIGA radio v2 SDMMC1=%d AIROC=%d iface=%d wifi=%d\n",
+	printk("GIGA radio v3 SDMMC1=%d AIROC=%d iface=%d wifi=%d\n",
 	       init_result(bus), init_result(radio), iface ? net_if_get_by_iface(iface) : 0,
 	       radio_iface() != NULL);
 	printk("Startup stage=%s function=%d rc=%d WHD=0x%08x\n",
 	       boot.stage, boot.function, boot.result, boot.whd);
+	printk("WHD confirmed bytes firmware=%u nvram=%u max-chunk=512\n",
+	       download.firmware, download.nvram);
 	printk("SDIO target=%u Hz gap=%u us CMD5=%d CMD52=%d CMD53=%d errors=%d last=CMD%d/%d\n",
 	       boot.clock, SETTLE_US, (int)atomic_get(&cmd5), (int)atomic_get(&cmd52),
 	       (int)atomic_get(&cmd53), (int)atomic_get(&errors),
 	       (int)atomic_get(&last_bad_cmd), (int)atomic_get(&last_error));
+	uint32_t info = atomic_get(&fault_info);
+	if (info) {
+		printk("CMD53 failure %s function=%u %s bytes=%u elapsed=%u ms\n",
+		       info & BIT(SDIO_CMD_ARG_RW_SHIFT) ? "write" : "read",
+		       (info >> SDIO_CMD_ARG_FUNC_NUM_SHIFT) & 7u,
+		       info & BIT(SDIO_EXTEND_CMD_ARG_BLK_SHIFT) ? "block" : "byte",
+		       info & 0x07ffffffu, (unsigned)atomic_get(&fault_ms));
+	}
 }
