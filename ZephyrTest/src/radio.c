@@ -10,8 +10,10 @@
 #include <whd_wifi_api.h>
 #include <whd_resource_if.h>
 #include <bus_protocols/whd_bus_protocol_interface.h>
+#include <bus_protocols/whd_chip_reg.h>
 #include <drivers/wifi/infineon/airoc_whd_hal_common.h>
 #include <subsys/sd/sd_init.h>
+#include "radio_nvram.h"
 
 #define RADIO_NODE DT_NODELABEL(wifi)
 #define BUS_NODE DT_PARENT(RADIO_NODE)
@@ -40,7 +42,8 @@ static struct {
 	const uint8_t *pending;
 	uint32_t size;
 	whd_resource_type_t type;
-	uint32_t firmware, nvram;
+	uint32_t firmware;
+	struct nvram_progress nvram;
 } download;
 
 int giga_sdhc_request(const struct device *host, struct sdhc_command *cmd, struct sdhc_data *data)
@@ -90,11 +93,13 @@ uint32_t __wrap_whd_get_resource_block(whd_driver_t driver, whd_resource_type_t 
 				       uint32_t index, const uint8_t **data, uint32_t *size)
 {
 	uint32_t rc = __real_whd_get_resource_block(driver, type, index, data, size);
-	if (download.active && !rc &&
-	    (type == WHD_RESOURCE_WLAN_FIRMWARE || type == WHD_RESOURCE_WLAN_NVRAM)) {
-		download.pending = *data;
-		download.size = *size;
-		download.type = type;
+	if (download.active) {
+		download.pending = NULL;
+		if (!rc && (type == WHD_RESOURCE_WLAN_FIRMWARE || type == WHD_RESOURCE_WLAN_NVRAM)) {
+			download.pending = *data;
+			download.size = *size;
+			download.type = type;
+		}
 	}
 	return rc;
 }
@@ -107,10 +112,11 @@ whd_result_t __wrap_whd_bus_transfer_backplane_bytes(whd_driver_t driver,
 		return __real_whd_bus_transfer_backplane_bytes(driver, direction, address, size, data);
 	}
 	download.pending = NULL;
-	uint32_t *sent = download.type == WHD_RESOURCE_WLAN_FIRMWARE ?
-			 &download.firmware : &download.nvram;
+	if (download.type == WHD_RESOURCE_WLAN_NVRAM) {
+		return radio_write_nvram(driver, address, data, size, &download.nvram);
+	}
 
-	/* Keep CMD53 writes in power-of-two chunks of 4..512 bytes. WHD
+	/* Keep firmware CMD53 writes in power-of-two chunks of 4..512 bytes. WHD
 	 * uses CMD52 for individual trailing bytes. Preserve every byte and
 	 * never replay a write whose completion status is unknown.
 	 */
@@ -121,7 +127,7 @@ whd_result_t __wrap_whd_bus_transfer_backplane_bytes(whd_driver_t driver,
 		whd_result_t rc = __real_whd_bus_transfer_backplane_bytes(driver, direction,
 									 address, n, data);
 		if (rc) return rc;
-		*sent += n;
+		download.firmware += n;
 		address += n;
 		data += n;
 		size -= n;
@@ -225,13 +231,16 @@ struct net_if *radio_iface(void)
 void radio_report(void)
 {
 	struct net_if *iface = net_if_lookup_by_dev(radio);
-	printk("GIGA radio v3 SDMMC1=%d AIROC=%d iface=%d wifi=%d\n",
+	printk("GIGA radio v4 SDMMC1=%d AIROC=%d iface=%d wifi=%d\n",
 	       init_result(bus), init_result(radio), iface ? net_if_get_by_iface(iface) : 0,
 	       radio_iface() != NULL);
 	printk("Startup stage=%s function=%d rc=%d WHD=0x%08x\n",
 	       boot.stage, boot.function, boot.result, boot.whd);
-	printk("WHD confirmed bytes firmware=%u nvram=%u max-chunk=512\n",
-	       download.firmware, download.nvram);
+	printk("WHD confirmed bytes firmware=%u nvram=%u firmware-max-chunk=512\n",
+	       download.firmware, download.nvram.written);
+	printk("NVRAM CMD52 phase=%s verified=%u/%u rc=0x%08x\n",
+	       download.nvram.phase ? download.nvram.phase : "not-started",
+	       download.nvram.verified, download.nvram.requested, download.nvram.result);
 	printk("SDIO target=%u Hz gap=%u us CMD5=%d CMD52=%d CMD53=%d errors=%d last=CMD%d/%d\n",
 	       boot.clock, SETTLE_US, (int)atomic_get(&cmd5), (int)atomic_get(&cmd52),
 	       (int)atomic_get(&cmd53), (int)atomic_get(&errors),

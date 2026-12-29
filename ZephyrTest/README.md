@@ -4,7 +4,7 @@ Start here for a new **native Windows x64** workspace. The application runs on t
 
 The first milestone is a moving cyan bar and a repeating serial heartbeat. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
 
-**Bench status** — The previous image initialized the LCD, GT911 and GC2145, captured live frames and mounted a GPT exFAT stick read-only. Radio startup and a USB transfer during saving timed out. The v3 changes below passed host tests and both M7 builds. Repeat the hardware checks before relying on writes or networking. See [validation notes](VALIDATION.md).
+**Bench status** — On the GIGA, v3 captured live frames and passed CRC readback of both a test file and a camera BMP on GPT exFAT. The radio timed out during startup before scanning. Radio v4 changes the configuration transfer and checks its contents in radio RAM. The USB-A code stays at v3. See the [validation notes](VALIDATION.md) for build results and remaining hardware checks.
 
 ## 1. Install the Windows tools
 
@@ -139,7 +139,7 @@ Wi-Fi scans before joining by SSID. Multiple mesh BSSIDs are expected. The appli
 | `i` | Uptime increases. LCD, GT911 and GC2145 return `0` on successful initialization. Watch the frame count separately. |
 | Touch | Tap the corners and centre. Look for a magenta marker and changing serial coordinates. The live preview can redraw over a marker. Touch never writes to storage. |
 | Camera | Cover and uncover the lens. The centre preview changes, `frames` advances and the heartbeat says `live`. The GC2145 uses I²C address `0x3C` and 320 × 240 RGB565, high byte first. Use `b` to toggle byte order if colours are wrong. |
-| `n` | Check `GIGA radio v3` first. With credentials, look for `up=0 scan=0`, at least one matching entry, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. `-115` means pending or not attempted. A dash means no preferred address yet. Repeat after a few seconds. Reset to retry a failed join. |
+| `n` | Check `GIGA radio v4` and `NVRAM CMD52` first. With credentials, look for `up=0 scan=0`, at least one matching entry, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. `-115` means pending or not attempted. A dash means no preferred address yet. Repeat after a few seconds. Reset to retry a failed join. |
 | `u` | Insert a backed-up **exFAT** test drive in USB-A. Wait for `detected` and send `u`. Look for `Read-only OK GPT exFAT`, `Read-only OK MBR exFAT` or `Read-only OK unpartitioned exFAT`, followed by the sector and cluster sizes. FAT32 still works with the same commands. |
 | `w` | Optional write test independent of the camera. A new `GIGA000.TST` or the next free name is created. Wait for `Readback OK` and CRC32. |
 | `s` | Optional snapshot. Requires a fresh camera frame. Wait for `Readback OK GIGA000.BMP` or the next free name. Open the 320 × 240 BMP on the PC and compare it with the preview. |
@@ -178,18 +178,23 @@ git -C .\GIGA pull --ff-only
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py clean-build
 ```
 
-After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Type `n` twice a few seconds apart. The startup diagnostics are available even on an offline build. If the v3 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
+Check the `GIGA 1DX NVRAM` build line for `embedded=634 bytes`. With Windows line endings you may see `input=674`. The build removes the extra carriage returns from a private build copy. No Git settings or west module files need changing.
+
+After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Leave USB-A empty for this radio check. Type `n` at the heartbeat, then again a few seconds later. The startup diagnostics are available even on an offline build. If the v4 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
 
 | Report | What to check |
 | --- | --- |
-| `GIGA radio v3` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
+| `GIGA radio v4` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
 | `Startup` | Last recorded stage of power-up, card detection, function setup, block size or Wi-Fi Host Driver (WHD) startup. If `AIROC=-11`, use `stage`, `function`, `rc` and the hexadecimal `WHD` result to narrow down the failure. `function=-1` means no specific SDIO function applies. |
 | `WHD confirmed bytes` | Bytes for which the driver returned success during firmware and NVRAM transfer. The pinned 1DX resources contain 421421 and 634 bytes respectively. A partial count narrows down the failure. Full counts alone do not establish successful radio startup. |
+| `NVRAM CMD52` | Expect `phase=done verified=634/634 rc=0x00000000`. `not-started` means the handler never received the transfer. `range` or `window` means it could not use the requested RAM window. For `write` use `nvram` as the first unconfirmed byte offset. For `read` or `mismatch` use `verified` as the first unchecked or differing offset. `restore` means returning to the default window failed. |
 | `CMD53 failure` | Appears after an extended transfer error. Save the direction, SDIO function, block or byte mode, length and elapsed time. No transfer payload is printed. |
 | `SDIO` | `target` is the requested clock at the end of card initialization. CMD5 queries the radio, CMD52 accesses registers and CMD53 transfers data. Counts include failed attempts. `last` identifies the last failed command and return code when `errors` is nonzero. The expected CMD8 probe timeout is excluded. |
 | `Wi-Fi` | `up` reports interface activation, `scan` reports discovery and `join` reports association. If `wifi=0` the worker stops before scanning. Save the whole `n` output for troubleshooting. Leave the secrets file and firmware binary private. |
 
-For this test, v3 reduces the SDIO transfer ceiling from 24 to 12 MHz while preserving 400 kHz identification. It splits only WHD firmware and NVRAM writes into power-of-two chunks of up to 512 bytes. It sends trailing bytes individually where needed, without padding the images or changing normal network packets. Compare the byte counters and the first error across boots. The number of CMD53 operations will change.
+In v3 the driver acknowledged all 421,421 firmware bytes. A 512-byte function 1 CMD53 write then timed out with zero NVRAM bytes acknowledged. This points to the first write of the Murata 1DX board settings. These are vendor settings loaded into volatile radio RAM before the scan. Your network credentials are separate.
+
+V4 keeps 400 kHz identification, the 12 MHz ceiling, the 10 µs gap and the firmware chunks of up to 512 bytes. Only the NVRAM payload uses single-byte CMD52 writes and a separate readback pass. More CMD52 operations are expected. [Infineon's driver](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/src/bus_protocols/whd_bus_sdio_protocol.c#L2196-L2235) still selects the address and writes the final length word. If `phase=done` appears with `wifi=0`, the payload compared successfully and startup failed later. Save the complete `n` report, including any subsequent CMD53 error.
 
 Both clock rates divide evenly from the GIGA's 240 MHz PLL1Q clock. The pinned [STM32 driver](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1888-L1895) rounds the divider down, so a 25 MHz request could produce 30 MHz. [Arduino's GIGA configuration](https://github.com/arduino/ArduinoCore-zephyr/blob/f07865dd32be28e92ebdc2c90311f7c6b907e98f/variants/arduino_giga_r1_stm32h747xx_m7/arduino_giga_r1_stm32h747xx_m7.conf#L168-L170) also allows 10 µs after an SDIO request for the module's internal sleep clock. This application implements the delay locally because the pinned upstream driver lacks that setting. The timing changes still need testing on the board.
 

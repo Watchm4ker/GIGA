@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import socket
 import struct
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -63,6 +64,17 @@ class Guard(unittest.TestCase):
                 self.assertEqual(task["args"][1], "build")
 
 
+class RadioTransport(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cc"), "Requires a native C compiler")
+    def test_nvram(self):
+        with TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "test_nvram.exe"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I",
+                            board.APP / "src", board.APP / "tests/radio_nvram.c", "-o", exe],
+                           check=True)
+            subprocess.run([exe], check=True)
+
+
 @unittest.skipUnless((board.OUT / "zephyr.elf").exists(), "Build firmware first")
 class Radio(unittest.TestCase):
     def test_sdio_clock(self):
@@ -89,9 +101,19 @@ class Radio(unittest.TestCase):
                          "__wrap_sd_init", "__wrap_sdio_card_init", "__wrap_sdio_init_func",
                          "__wrap_sdio_set_block_size", "__wrap_whd_init",
                          "__wrap_whd_bus_sdio_attach", "__wrap_whd_wifi_on",
-                         "__wrap_whd_get_resource_block", "__wrap_whd_bus_transfer_backplane_bytes"):
+                         "__wrap_whd_get_resource_block", "__wrap_whd_bus_transfer_backplane_bytes",
+                         "whd_bus_set_backplane_window", "whd_bus_write_register_value",
+                         "whd_bus_read_register_value"):
                 self.assertTrue(symbols.get_symbol_by_name(name), name)
+            self.assertEqual(symbols.get_symbol_by_name("wifi_firmware_image_size")[0]["st_value"],
+                             421421)
+            size = symbols.get_symbol_by_name("wifi_nvram_image_size")[0]["st_value"]
+            start = symbols.get_symbol_by_name("wifi_nvram_image_data")[0]["st_value"] - board.START
         image = (board.OUT / "zephyr.bin").read_bytes()
+        nvram = (board.ROOT / "modules/hal/infineon/whd-expansion/WHD/COMPONENT_WIFI5/resources"
+                 / "nvram/COMPONENT_4343W/COMPONENT_MURATA-1DX/cyw94343cy8cmod.txt")
+        self.assertEqual(size, 634)
+        self.assertTrue(image[start:start + size] == nvram.read_bytes().replace(b"\r\n", b"\n"))
         blobs = board.ROOT / "modules/hal/infineon/zephyr/blobs/img/whd/resources"
         for path in ("firmware/COMPONENT_4343W/4343WA1.bin",
                      "clm/COMPONENT_4343W/COMPONENT_MURATA-1DX/4343WA1.clm_blob"):

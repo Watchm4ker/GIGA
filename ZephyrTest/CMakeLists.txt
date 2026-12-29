@@ -3,6 +3,28 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(giga_test)
 target_sources(app PRIVATE src/main.c src/partition.c src/media.c src/storage.c src/network.c)
 
+# WHD embeds the 1DX text as binary and converts only LF to NUL. A Windows
+# checkout can insert CR bytes into the fields and change the RAM placement.
+# Use the module's selected file and leave the west checkout untouched.
+if(CONFIG_CYW4343W_MURATA_1DX)
+  get_target_property(whd_defs zephyr_interface INTERFACE_COMPILE_DEFINITIONS)
+  foreach(def IN LISTS whd_defs)
+    if(def MATCHES "^NVRAM_IMAGE_NAME=\"([^\"]+)\"$")
+      set(nvram_source "${CMAKE_MATCH_1}")
+    endif()
+  endforeach()
+  set(nvram_lf "${CMAKE_CURRENT_BINARY_DIR}/giga-1dx-nvram.txt")
+  configure_file("${nvram_source}" "${nvram_lf}" @ONLY NEWLINE_STYLE LF)
+  file(SIZE "${nvram_source}" input_bytes)
+  file(SIZE "${nvram_lf}" nvram_bytes)
+  message(STATUS "GIGA 1DX NVRAM input=${input_bytes} embedded=${nvram_bytes} bytes")
+  if(NOT input_bytes EQUAL nvram_bytes)
+    list(FILTER whd_defs EXCLUDE REGEX "^NVRAM_IMAGE_(NAME|SIZE)=")
+    set_property(TARGET zephyr_interface PROPERTY INTERFACE_COMPILE_DEFINITIONS "${whd_defs}")
+    zephyr_compile_definitions(NVRAM_IMAGE_NAME="${nvram_lf}" NVRAM_IMAGE_SIZE=${nvram_bytes})
+  endif()
+endif()
+
 # The upstream GIGA board owns OTG_FS (USB-C). Use only the host side of
 # TinyUSB for OTG_HS (USB-A), with no substitutions in Zephyr's source tree.
 set(tusb ${ZEPHYR_BASE}/../modules/lib/tinyusb/src)
