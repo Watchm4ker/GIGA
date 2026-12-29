@@ -56,7 +56,7 @@ void tuh_msc_mount_cb(uint8_t addr)
 	if (!failed) atomic_set(&state, DETECTED);
 	insertion++;
 	atomic_clear(&usb_ready);
-	printk("USB-A enumerated, block bytes=%u sectors=%u. Send u to probe.\n",
+	printk("USB-A enumerated, block bytes=%u sectors=%u. Send u to probe exFAT/FAT32.\n",
 	       (unsigned)tuh_msc_get_block_size(addr, 0), (unsigned)tuh_msc_get_block_count(addr, 0));
 }
 
@@ -85,11 +85,12 @@ bool media_connected(void)
 
 bool media_transfer(uint32_t sector, uint8_t *dst, const uint8_t *src, unsigned count)
 {
-	if (!media_connected() || !count || count > sizeof(bounce) / 512)
-		return false;
+	if (!media_connected() || !count) return false;
+	uint32_t bytes = tuh_msc_get_block_size(device, 0);
+	if (!bytes || count > sizeof(bounce) / bytes) return false;
 	busy = true;
 	success = false;
-	if (src) memcpy(bounce, src, count * 512);
+	if (src) memcpy(bounce, src, count * bytes);
 	bool sent = src ? tuh_msc_write10(device, 0, bounce, sector, count, complete, 0)
 			: tuh_msc_read10(device, 0, bounce, sector, count, complete, 0);
 	if (!sent) return false;
@@ -107,7 +108,7 @@ bool media_transfer(uint32_t sector, uint8_t *dst, const uint8_t *src, unsigned 
 		if (busy) k_msleep(1);
 	}
 	if (!media_connected() || !success) return false;
-	if (dst) memcpy(dst, bounce, count * 512);
+	if (dst) memcpy(dst, bounce, count * bytes);
 	return true;
 }
 
@@ -126,9 +127,10 @@ static void worker(void *a, void *b, void *c)
 			if (cmd == 'u') {
 				atomic_clear(&usb_ready);
 				session = insertion;
-				if (!media_connected() || tuh_msc_get_block_size(device, 0) != 512) {
-					printk("Need connected USB MSC with 512-byte sectors\n");
-				} else if (media_probe(tuh_msc_get_block_count(device, 0))) {
+				if (!media_connected()) {
+					printk("Connect an exFAT or FAT32 USB drive and send u\n");
+				} else if (media_probe(tuh_msc_get_block_count(device, 0),
+						       tuh_msc_get_block_size(device, 0))) {
 					/* TinyUSB already adds one to READ CAPACITY's last LBA. */
 					atomic_set(&usb_ready, 1);
 				}

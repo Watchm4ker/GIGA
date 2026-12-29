@@ -16,6 +16,10 @@ static struct volume volume;
 static FATFS fs;
 static FIL file;
 static bool verified, writing;
+static uint32_t sector_size;
+/* Reuse the readback buffer for partition discovery. No 4 KiB stack frames. */
+static uint8_t data[IO_BYTES];
+_Static_assert(FF_MIN_SS == 512 && FF_MAX_SS == IO_BYTES, "FatFs and USB sector limits");
 
 static void put16(uint16_t value, uint8_t *p)
 {
@@ -46,10 +50,10 @@ static DRESULT blocks(BYTE drive, BYTE *dst, const BYTE *src, LBA_t sector, UINT
 	if (disk_status(drive)) return RES_NOTRDY;
 	if (!count || sector >= volume.count || count > volume.count - sector) return RES_PARERR;
 	while (count) {
-		UINT n = count < IO_BYTES / 512 ? count : IO_BYTES / 512;
+		UINT n = count < IO_BYTES / sector_size ? count : IO_BYTES / sector_size;
 		if (!media_transfer(volume.start + sector, dst, src, n)) return RES_ERROR;
-		if (dst) dst += 512 * n;
-		if (src) src += 512 * n;
+		if (dst) dst += sector_size * n;
+		if (src) src += sector_size * n;
 		sector += n;
 		count -= n;
 	}
@@ -73,7 +77,7 @@ DRESULT disk_ioctl(BYTE d, BYTE cmd, void *p)
 	switch (cmd) {
 	case CTRL_SYNC: return RES_OK; /* Transfers block through the SCSI completion. */
 	case GET_SECTOR_COUNT: *(LBA_t *)p = volume.count; return RES_OK;
-	case GET_SECTOR_SIZE: *(WORD *)p = 512; return RES_OK;
+	case GET_SECTOR_SIZE: *(WORD *)p = sector_size; return RES_OK;
 	case GET_BLOCK_SIZE: *(DWORD *)p = 1; return RES_OK;
 	default: return RES_PARERR;
 	}
@@ -90,11 +94,20 @@ static bool mount(void)
 	return true;
 }
 
-bool media_probe(uint32_t sectors)
+bool media_probe(uint32_t sectors, uint32_t sector_bytes)
 {
 	verified = false;
 	writing = false;
-	const char *err = select_volume(sectors, read_sector, &volume);
+	volume = (struct volume){0};
+	if (!sectors || sector_bytes < FF_MIN_SS || sector_bytes > FF_MAX_SS ||
+	    (sector_bytes & (sector_bytes - 1))) {
+		printk("Unsupported USB capacity or sector size. Sectors=%u bytes=%u\n",
+		       sectors, sector_bytes);
+		return false;
+	}
+	sector_size = sector_bytes;
+	const struct disk_source source = {sectors, sector_bytes, data, read_sector};
+	const char *err = select_volume(&source, &volume);
 	if (err) {
 		printk("Read-only probe failed - %s\n", err);
 		return false;
@@ -113,13 +126,14 @@ bool media_probe(uint32_t sectors)
 	}
 	printk("Read-only OK %s %s start=%u sectors=%u\n", volume.layout,
 	       fs.fs_type == FS_EXFAT ? "exFAT" : "FAT32", volume.start, volume.count);
+	printk("USB sector bytes=%u cluster bytes=%u\n", sector_size, sector_size * fs.csize);
 	verified = true;
 	return true;
 }
 
 static void bmp_header(uint8_t *p)
 {
-	/* Top-down RGB565 BITFIELDS, pixel data aligned to the next sector. */
+	/* Top-down RGB565 BITFIELDS. BMP offsets are bytes regardless of disk geometry. */
 	memset(p, 0, 512);
 	memcpy(p, "BM", 2);
 	put32(512 + FRAME_BYTES, p + 2);
@@ -139,7 +153,6 @@ static void bmp_header(uint8_t *p)
 static bool write_file(const uint16_t *snapshot)
 {
 	bool image = snapshot != NULL;
-	static uint8_t data[4096];
 	char name[16];
 	UINT n;
 	if (image) bmp_header(data);

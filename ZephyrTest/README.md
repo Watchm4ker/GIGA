@@ -140,11 +140,21 @@ Wi-Fi scans before joining by SSID. Multiple mesh BSSIDs are expected. The appli
 | Touch | Tap the corners and centre. Look for a magenta marker and changing serial coordinates. The live preview can redraw over a marker. Touch never writes to storage. |
 | Camera | Cover and uncover the lens. The centre preview changes, `frames` advances and the heartbeat says `live`. The GC2145 uses I²C address `0x3C` and 320 × 240 RGB565, high byte first. Use `b` to toggle byte order if colours are wrong. |
 | `n` | Check `GIGA radio v2` first. With credentials, look for `up=0 scan=0`, at least one matching entry, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. `-115` means pending or not attempted. A dash means no preferred address yet. Repeat after a few seconds. Reset to retry a failed join. |
-| `u` | Insert a backed-up test drive in **USB-A**. Wait for `detected`, then send `u`. Expect `Read-only OK GPT FAT32` or the appropriate layout and filesystem. Enumeration alone does not prove a mount. |
+| `u` | Insert a backed-up **exFAT** test drive in USB-A. Wait for `detected` and send `u`. Look for `Read-only OK GPT exFAT`, `Read-only OK MBR exFAT` or `Read-only OK unpartitioned exFAT`, followed by the sector and cluster sizes. FAT32 still works with the same commands. |
 | `w` | Optional write test independent of the camera. A new `GIGA000.TST` or the next free name is created. Wait for `Readback OK` and CRC32. |
 | `s` | Optional snapshot. Requires a fresh camera frame. Wait for `Readback OK GIGA000.BMP` or the next free name. Open the 320 × 240 BMP on the PC and compare it with the preview. |
 
-Use a single directly connected mass-storage drive, LUN 0, 512-byte logical sectors, FAT32 or exFAT. Supported layouts include one primary MBR data partition, GPT with one unprotected Microsoft Basic Data partition, or a recognizable whole-volume boot sector. The GPT parser checks both headers, both table CRCs, partition bounds and overlap with the selected partition. It skips EFI and reserved partitions. TinyUSB already accounts for the last LBA.
+### Using an existing exFAT drive
+
+Leave the drive formatted as exFAT. The same build includes exFAT and FAT32. No extra library or VS Code setting is needed. Set aside any failing drive and copy off important data while it is still readable. Use a healthy, backed-up stick for testing.
+
+1. Connect a single USB mass-storage device directly to USB-A. Run `u` on each insertion. The probe checks the partition map, filesystem and root directory without writing. It can run while Wi-Fi is unavailable.
+2. Check the two size values. For example, `sector bytes=512 cluster bytes=131072` is a 512-byte logical sector with a 128 KiB allocation unit. The USB and filesystem sector sizes must agree. A large allocation unit is fine.
+3. After `Read-only OK`, send `w` for a new 4 KiB test file. Wait for `Readback OK`. When the camera has a live frame, `s` saves a separate BMP. Check both files on the PC after powering down.
+
+If the probe reports a dirty exFAT volume or media failure, it blocks writes and leaves the flags intact. Preserve the data on a computer before any repairs. For troubleshooting, capture the `USB-A enumerated` line and the full `u` result.
+
+The test supports LUN 0, 512/1024/2048/4096-byte logical sectors and a 32-bit sector count. Supported layouts include one primary MBR data partition, GPT with one unprotected Microsoft Basic Data partition, or a recognizable whole-volume boot sector. The GPT parser checks both headers, both table CRCs, partition bounds and overlap with the selected partition. It skips EFI and reserved partitions. TinyUSB already accounts for the last LBA.
 
 The firmware never formats media. Each insertion needs a successful `u` before a write. Both write tests create new files, close them, remount and compare CRC32 on readback. Leave the drive attached during operations. After the last successful readback, let activity stop and power down before removal. A failed write can leave a partial file. On timeout, reset and inspect the drive on a computer before retrying.
 
