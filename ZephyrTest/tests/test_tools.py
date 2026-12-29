@@ -63,6 +63,42 @@ class Guard(unittest.TestCase):
                 self.assertEqual(task["args"][1], "build")
 
 
+@unittest.skipUnless((board.OUT / "zephyr.elf").exists(), "Build firmware first")
+class Radio(unittest.TestCase):
+    def test_sdio_clock(self):
+        sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
+        self.addCleanup(sys.path.pop, 0)
+        from devicetree import dtlib
+        nodes = dtlib.DT(str(board.OUT / "zephyr.dts")).label2node
+        bus = nodes["sdmmc1"]
+        self.assertIs(nodes["wifi"].parent, bus)
+        self.assertEqual(nodes["wifi"].props["status"].to_string(), "okay")
+        pll = nodes["pll"].props
+        hse = pll["clocks"].to_node().props["clock-frequency"].to_num()
+        source = hse * pll["mul-n"].to_num() // pll["div-m"].to_num() // pll["div-q"].to_num()
+        self.assertEqual(source // (2 * bus.props["clk-div"].to_num()), 400_000)
+        target = bus.props["max-bus-freq"].to_num()
+        self.assertEqual(target, 24_000_000)
+        self.assertEqual(source % (2 * target), 0)
+
+    def test_radio_image(self):
+        from elftools.elf.elffile import ELFFile
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            symbols = ELFFile(f).get_section_by_name(".symtab")
+            for name in ("giga_sdhc_request", "radio_report", "__wrap_airoc_wifi_power_on",
+                         "__wrap_sd_init", "__wrap_sdio_card_init", "__wrap_sdio_init_func",
+                         "__wrap_sdio_set_block_size", "__wrap_whd_init",
+                         "__wrap_whd_bus_sdio_attach", "__wrap_whd_wifi_on"):
+                self.assertTrue(symbols.get_symbol_by_name(name), name)
+        image = (board.OUT / "zephyr.bin").read_bytes()
+        blobs = board.ROOT / "modules/hal/infineon/zephyr/blobs/img/whd/resources"
+        for path in ("firmware/COMPONENT_4343W/4343WA1.bin",
+                     "clm/COMPONENT_4343W/COMPONENT_MURATA-1DX/4343WA1.clm_blob"):
+            payload = (blobs / path).read_bytes()
+            # Keep both the private image and the vendor data out of failure messages.
+            self.assertTrue(len(payload) > 0 and payload in image, path)
+
+
 class Network(unittest.TestCase):
     def test_bad_counter(self):
         with patch.object(probe, "http", return_value={"uptime_ms": 1, "http": 0}), \

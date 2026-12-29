@@ -54,3 +54,12 @@
 		};
 	};
 };
+
+/* PLL1Q = 240 MHz. The H7 divides by 2 * CLKDIV. Zephyr 4.5.1
+ * truncates the divider, so a 25 MHz request actually clocks at 30 MHz.
+ * Use exact divisors for identification (400 kHz) and transfers (24 MHz).
+ */
+&sdmmc1 {
+	clk-div = <300>;
+	max-bus-freq = <DT_FREQ_M(24)>;
+};

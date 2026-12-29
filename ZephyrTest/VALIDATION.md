@@ -8,12 +8,14 @@ A separate Linux x86-64 workspace was initialized from this manifest using Pytho
 
 | Configuration | Flash of 786,432 | Internal RAM of 524,288 | SDRAM of 8,388,608 |
 | --- | ---: | ---: | ---: |
-| No secrets header | 714,424 | 221,741 | 1,382,400 |
-| Test SSID and dummy passphrase | 720,252 | 228,205 | 1,382,400 |
+| No secrets header | 715,480 | 221,741 | 1,382,400 |
+| Test SSID and dummy passphrase | 721,304 | 228,269 | 1,382,400 |
 
 Both images started at `0x08040000` and passed the vector and ELF-to-binary checks. A full build reported one unused local variable, `errors`, in upstream `drivers/sdhc/sdhc_stm32.c` with logging disabled. The Windows x64 dfu-util archive's hash, filename and extraction were checked on Linux. No board was flashed.
 
-All 20 host tests passed. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+All 22 host tests passed. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+
+The two radio tests passed for both profiles. They check the generated device tree for the SDMMC1 radio and clock divisors, confirm that the startup hooks and timing adapter survived linking and compare the embedded CYW4343W firmware and Murata 1DX regulatory data with the downloaded files. These hooks depend on the pinned Zephyr SD stack and Infineon driver. Recheck them when updating the manifest.
 
 Eight SDK tests cover flat and nested installations, repeated setup, partial bundles, a registered SDK, conflicting directories and missing compiler output. They simulate Windows installer calls. The SDK 1.0.1 Windows archive and its setup arguments were checked separately. On Linux, the recovery test started with the minimal bundle already extracted under `sdk/zephyr-sdk-1.0.1`, finished the ARM toolchain installation and repeated `resume`. The offline build then selected that SDK and passed the image checks. A second run with an empty `sdk` parent also installed successfully and reused the SDK on retry.
 
@@ -38,7 +40,7 @@ The optional full suite uses Linux with `cc`, `dosfstools` and `exfatprogs` on P
 
 - Native Windows tool installation, VS Code task execution, WinUSB and DFU handoff to USB serial.
 - Actual GT911 coordinates, panel orientation, GC2145 clock and signal polarity, correct colour order and stable frame capture.
-- Early connection to the WPA2 mesh, DHCP and sustained IPv6 traffic, DNS-SD and repeated requests during concurrent capture and writes.
+- On the previous image, `n` reported `No Wi-Fi interface` on the user's GIGA. Check the new `GIGA radio v2`, `Startup` and `SDIO` lines on a cold boot and after reset. Verify early connection to the WPA2 mesh, DHCP and sustained IPv6 traffic, DNS-SD and repeated requests during concurrent capture and writes.
 - USB-A power, TinyUSB enumeration, writes and safe readback on real drives. The readback checks data returned by the drive. A controller can cache writes, so also verify the files after reconnecting the drive to a PC.
 
 A working Arduino/Mbed configuration is documented in [the board notes](../AGENTS.md). Zephyr uses different drivers. Results for one runtime do not establish hardware compatibility for the other.

@@ -139,7 +139,7 @@ Wi-Fi scans before joining by SSID. Multiple mesh BSSIDs are expected. The appli
 | `i` | Uptime increases. LCD, GT911 and GC2145 return `0` on successful initialization. Watch the frame count separately. |
 | Touch | Tap the corners and centre. Look for a magenta marker and changing serial coordinates. The live preview can redraw over a marker. Touch never writes to storage. |
 | Camera | Cover and uncover the lens. The centre preview changes, `frames` advances and the heartbeat says `live`. The GC2145 uses I²C address `0x3C` and 320 × 240 RGB565, high byte first. Use `b` to toggle byte order if colours are wrong. |
-| `n` | Look for scan and join code `0`, at least one matching entry, `link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. `-115` means pending. A dash means no preferred address yet. Repeat after a few seconds. Reset to retry a failed join. |
+| `n` | Check `GIGA radio v2` first. With credentials, look for `up=0 scan=0`, at least one matching entry, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. `-115` means pending or not attempted. A dash means no preferred address yet. Repeat after a few seconds. Reset to retry a failed join. |
 | `u` | Insert a backed-up test drive in **USB-A**. Wait for `detected`, then send `u`. Expect `Read-only OK GPT FAT32` or the appropriate layout and filesystem. Enumeration alone does not prove a mount. |
 | `w` | Optional write test independent of the camera. A new `GIGA000.TST` or the next free name is created. Wait for `Readback OK` and CRC32. |
 | `s` | Optional snapshot. Requires a fresh camera frame. Wait for `Readback OK GIGA000.BMP` or the next free name. Open the 320 × 240 BMP on the PC and compare it with the preview. |
@@ -147,6 +147,29 @@ Wi-Fi scans before joining by SSID. Multiple mesh BSSIDs are expected. The appli
 Use a single directly connected mass-storage drive, LUN 0, 512-byte logical sectors, FAT32 or exFAT. Supported layouts include one primary MBR data partition, GPT with one unprotected Microsoft Basic Data partition, or a recognizable whole-volume boot sector. The GPT parser checks both headers, both table CRCs, partition bounds and overlap with the selected partition. It skips EFI and reserved partitions. TinyUSB already accounts for the last LBA.
 
 The firmware never formats media. Each insertion needs a successful `u` before a write. Both write tests create new files, close them, remount and compare CRC32 on readback. Leave the drive attached during operations. After the last successful readback, let activity stop and power down before removal. A failed write can leave a partial file. On timeout, reset and inspect the drive on a computer before retrying.
+
+### If `n` reported `No Wi-Fi interface`
+
+The old message meant the SSID and passphrase lengths passed the local checks, but the network worker could not find a ready Wi-Fi interface. It had no opportunity to try the credentials or choose a mesh node. Keep the local header and existing SDK.
+
+For a workspace at `N:\Zephyr`, close the monitor and update the firmware from PowerShell.
+
+```powershell
+Set-Location N:\Zephyr
+git -C .\GIGA pull --ff-only
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py clean-build
+```
+
+After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Type `n` twice a few seconds apart. The first three lines are available even on an offline build. If the old one-line message persists, verify that you flashed the rebuilt image and opened the correct COM port.
+
+| Report | What to check |
+| --- | --- |
+| `GIGA radio v2` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
+| `Startup` | Last recorded stage of power-up, card detection, function setup, block size or Wi-Fi Host Driver (WHD) startup. If `AIROC=-11`, use `stage`, `function`, `rc` and the hexadecimal `WHD` result to narrow down the failure. `function=-1` means no specific SDIO function applies. |
+| `SDIO` | `target` is the requested clock at the end of card initialization. CMD5 queries the radio, CMD52 accesses registers and CMD53 transfers data. Counts include failed attempts. `last` identifies the last failed command and return code when `errors` is nonzero. The expected CMD8 probe timeout is excluded. |
+| `Wi-Fi` | `up` reports interface activation, `scan` reports discovery and `join` reports association. If `wifi=0` the worker stops before scanning. Save the whole `n` output for troubleshooting. Leave the secrets file and firmware binary private. |
+
+The test now requests 400 kHz during identification and caps transfers at 24 MHz. Both divide evenly from the GIGA's 240 MHz PLL1Q clock. The pinned [STM32 driver](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1888-L1895) rounds the divider down, so a 25 MHz request could produce 30 MHz. [Arduino's GIGA configuration](https://github.com/arduino/ArduinoCore-zephyr/blob/f07865dd32be28e92ebdc2c90311f7c6b907e98f/variants/arduino_giga_r1_stm32h747xx_m7/arduino_giga_r1_stm32h747xx_m7.conf#L168-L170) also allows 10 µs after an SDIO request for the module's internal sleep clock. This application implements the delay locally because the pinned upstream driver lacks that setting. The timing changes still need testing on the board.
 
 ## 7. Verify networking from Windows
 

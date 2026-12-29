@@ -15,3 +15,14 @@ target_sources(app PRIVATE
   ${tusb}/portable/synopsys/dwc2/hcd_dwc2.c
   ${tusb}/portable/synopsys/dwc2/dwc2_common.c
   ${fat}/ff.c ${fat}/option/ffunicode.c)
+
+# sdhc_request is inline. Only the SD stack gets the GIGA timing adapter.
+# Hook the external initialization calls so their original errors survive
+# the AIROC driver's generic -EAGAIN and the late USB console connection.
+target_sources(app PRIVATE src/radio.c)
+set_property(SOURCE src/radio.c APPEND PROPERTY INCLUDE_DIRECTORIES "${ZEPHYR_BASE}")
+target_compile_options(subsys__sd PRIVATE "-include${CMAKE_CURRENT_SOURCE_DIR}/src/sdio_request.h")
+foreach(fn airoc_wifi_power_on sd_init sdio_card_init sdio_init_func sdio_set_block_size
+           whd_init whd_bus_sdio_attach whd_wifi_on)
+  target_link_options(app PUBLIC "-Wl,--wrap=${fn}")
+endforeach()

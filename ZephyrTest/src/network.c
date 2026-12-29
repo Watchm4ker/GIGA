@@ -23,6 +23,7 @@ static K_SEM_DEFINE(joined, 0, 1);
 static K_SEM_DEFINE(early, 0, 1);
 static struct net_mgmt_event_callback callback;
 static atomic_t matches, http_ok, coap_ok, listeners;
+static atomic_t up_result = ATOMIC_INIT(-EINPROGRESS);
 static atomic_t scan_result = ATOMIC_INIT(-EINPROGRESS);
 static atomic_t join_result = ATOMIC_INIT(-EINPROGRESS);
 atomic_t wifi_up;
@@ -35,7 +36,7 @@ static bool configured(void)
 
 static void event(struct net_mgmt_event_callback *cb, uint64_t id, struct net_if *iface)
 {
-	if (iface != net_if_get_wifi_sta()) return;
+	if (iface != radio_iface()) return;
 	if (id == NET_EVENT_WIFI_SCAN_RESULT) {
 		const struct wifi_scan_result *r = cb->info;
 		if (r && r->ssid_length == sizeof(ssid) - 1 &&
@@ -56,13 +57,14 @@ static void event(struct net_mgmt_event_callback *cb, uint64_t id, struct net_if
 
 void network_report(void)
 {
+	radio_report();
 	if (!configured()) {
 		printk("Offline - set local arduino_secrets.h and rebuild\n");
 		return;
 	}
-	struct net_if *iface = net_if_get_wifi_sta();
-	if (!iface || !device_is_ready(net_if_get_device(iface))) {
-		printk("No Wi-Fi interface\n");
+	struct net_if *iface = radio_iface();
+	if (!iface) {
+		printk("Radio unavailable before scan. Check SDMMC1, AIROC and startup stage above.\n");
 		return;
 	}
 	char ip4[16] = "-", ip6[46] = "-";
@@ -70,9 +72,9 @@ void network_report(void)
 	struct net_in6_addr *v6 = net_if_ipv6_get_ll(iface, NET_ADDR_PREFERRED);
 	if (v4) net_addr_ntop(NET_AF_INET, v4, ip4, sizeof(ip4));
 	if (v6) net_addr_ntop(NET_AF_INET6, v6, ip6, sizeof(ip6));
-	printk("Wi-Fi scan=%d matches=%d join=%d link=%d IPv4=%s IPv6-LL=%s\n",
-	       (int)atomic_get(&scan_result), (int)atomic_get(&matches), (int)atomic_get(&join_result),
-	       (int)atomic_get(&wifi_up), ip4, ip6);
+	printk("Wi-Fi up=%d scan=%d matches=%d join=%d link=%d IPv4=%s IPv6-LL=%s\n",
+	       (int)atomic_get(&up_result), (int)atomic_get(&scan_result), (int)atomic_get(&matches),
+	       (int)atomic_get(&join_result), (int)atomic_get(&wifi_up), ip4, ip6);
 	printk(CONFIG_NET_HOSTNAME ".local listeners=%d/4 HTTP=%d CoAP=%d\n",
 	       (int)atomic_get(&listeners), (int)atomic_get(&http_ok), (int)atomic_get(&coap_ok));
 }
@@ -176,13 +178,14 @@ static void coap(int fd)
 
 static void worker(void *a, void *b, void *c)
 {
-	struct net_if *iface = net_if_get_wifi_sta();
-	if (!iface || !device_is_ready(net_if_get_device(iface))) goto done;
+	struct net_if *iface = radio_iface();
+	if (!iface) goto done;
 	net_mgmt_init_event_callback(&callback, event, NET_EVENT_WIFI_SCAN_RESULT |
 		NET_EVENT_WIFI_SCAN_DONE | NET_EVENT_WIFI_CONNECT_RESULT |
 		NET_EVENT_WIFI_DISCONNECT_RESULT);
 	net_mgmt_add_event_callback(&callback);
 	int rc = net_if_up(iface);
+	atomic_set(&up_result, rc == -EALREADY ? 0 : rc);
 	if (rc && rc != -EALREADY) {
 		printk("Interface up error %d\n", rc);
 		goto done;
