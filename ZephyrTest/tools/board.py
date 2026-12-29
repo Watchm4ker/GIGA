@@ -15,7 +15,10 @@ import urllib.request
 
 APP = Path(__file__).resolve().parents[1]
 ROOT = APP.parents[1]
-SDK = ROOT / "sdk"
+SDK_VERSION = "1.0.1"
+SDK_NAME = f"zephyr-sdk-{SDK_VERSION}"
+TOOLCHAIN = "arm-zephyr-eabi"
+WINDOWS = os.name == "nt"
 BUILD = APP / "build"
 OUT = BUILD / "zephyr"
 BOARD = "arduino_giga_r1/stm32h747xx/m7"
@@ -55,24 +58,86 @@ def install_dfu():
     run(dest, "--version")
 
 
+def sdk_roots():
+    # Older installs used sdk directly. shutil.move put the bundle one level
+    # deeper if sdk already existed. Also allow a versioned sibling for recovery.
+    base = ROOT / "sdk"
+    return base, base / SDK_NAME, ROOT / SDK_NAME
+
+
+def sdk_bundle(root):
+    version = root / "sdk_version"
+    return (version.is_file() and version.read_text(encoding="utf-8").strip() == SDK_VERSION
+            and (root / "cmake/Zephyr-sdkConfig.cmake").is_file())
+
+
+def compiler(root):
+    name = TOOLCHAIN + ("-gcc.exe" if WINDOWS else "-gcc")
+    return root / "gnu" / TOOLCHAIN / "bin" / name
+
+
+def local_sdk():
+    return next((p for p in sdk_roots() if sdk_bundle(p) and compiler(p).is_file()), None)
+
+
 def sdk_path():
-    # west reuses an existing SDK of the same version even with --install-dir.
-    if (SDK / "sdk_version").is_file():
-        root = SDK
-    else:
-        listing = subprocess.check_output([PY, "-m", "west", "sdk", "list"], cwd=ROOT, text=True)
-        match = re.search(r"(?m)^1[.]0[.]1:\s*path: ([^\n]+)", listing)
-        if not match:
-            raise SystemExit("Zephyr SDK 1.0.1 missing. Run setup first.")
+    root = local_sdk()
+    if root:
+        return root
+    # west can reuse an existing SDK outside this workspace.
+    listing = subprocess.run([PY, "-m", "west", "sdk", "list"], cwd=ROOT, text=True,
+                             stdout=subprocess.PIPE)
+    match = re.search(r"(?m)^" + re.escape(SDK_VERSION) + r":\s*path: ([^\n]+)", listing.stdout)
+    if match and not listing.returncode:
         root = Path(match[1].strip())
-    exe = "arm-zephyr-eabi-gcc" + (".exe" if os.name == "nt" else "")
-    if ((root / "sdk_version").read_text().strip() != "1.0.1" or
-            not (root / "gnu/arm-zephyr-eabi/bin" / exe).exists()):
-        raise SystemExit("Expected Zephyr SDK 1.0.1 with arm-zephyr-eabi. Run setup first.")
-    return root
+        if sdk_bundle(root) and compiler(root).is_file():
+            return root
+    raise SystemExit(f"No usable {SDK_NAME} with {TOOLCHAIN}. Run board.py setup.")
 
 
-def setup():
+def install_sdk():
+    ready = local_sdk()
+    if ready:
+        return ready
+
+    if WINDOWS and not shutil.which("7z"):
+        # The SDK's setup.cmd requires 7z on PATH even if west found it for extraction.
+        folder = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip"
+        if not (folder / "7z.exe").is_file():
+            raise SystemExit("Install 7-Zip (winget install 7zip.7zip), then rerun board.py resume.")
+        os.environ["PATH"] = str(folder) + os.pathsep + os.environ["PATH"]
+
+    base, nested, alternate = sdk_roots()
+    for root in (base, nested, alternate):
+        script = root / ("setup.cmd" if WINDOWS else "setup.sh")
+        if not (sdk_bundle(root) and script.is_file()):
+            continue
+        # The SDK installer skips an existing GNU target directory, even if
+        # extraction stopped before gcc arrived. Do not modify that directory.
+        if (root / "gnu" / TOOLCHAIN).exists():
+            continue
+        option = "/" if WINDOWS else "-"
+        print("Finishing extracted SDK in", root, flush=True)
+        run(script, option + "t", TOOLCHAIN, option + "h", option + "c", cwd=root)
+        if not compiler(root).is_file():
+            raise SystemExit(f"SDK setup did not produce {compiler(root)}")
+        return root
+
+    # --install-base accepts an existing parent, but the final directory must
+    # be absent. Preserve partial or unrelated folders left by earlier runs.
+    if not nested.exists() and not (base / "sdk_version").exists():
+        parent = base
+    elif not alternate.exists():
+        parent = ROOT
+    else:
+        raise SystemExit(f"Both {nested} and {alternate} are occupied. "
+                         "Check the SDK folders before retrying. Nothing was removed.")
+    west("sdk", "install", "--version", SDK_VERSION, "--install-base", parent,
+         "-t", TOOLCHAIN)
+    return sdk_path()
+
+
+def setup(resume=False):
     if sys.prefix == sys.base_prefix:
         raise SystemExit("Run setup with the workspace virtual environment's Python.")
     if APP.parent.name != "GIGA":
@@ -83,19 +148,18 @@ def setup():
         current.read(config)
         if current.get("manifest", "path", fallback="") != "GIGA":
             raise SystemExit("A different west workspace exists here. Use an empty parent folder.")
-    run(PY, "-m", "pip", "install", "west==1.5.0")
-    if not config.exists():
-        west("init", "-l", "GIGA")
-    west("update", "--narrow", "--fetch-opt=--depth=1")
-    run(PY, "-m", "pip", "install", "-r", ROOT / "zephyr/scripts/requirements-base.txt",
-        "zeroconf==0.154.1")
-    west("blobs", "--allow-regex", BLOBS, "fetch", "hal_infineon")
-    suffix = ".exe" if os.name == "nt" else ""
-    compiler = SDK / "gnu/arm-zephyr-eabi/bin" / ("arm-zephyr-eabi-gcc" + suffix)
-    if not compiler.exists():
-        west("sdk", "install", "--version", "1.0.1", "--install-dir", SDK,
-             "-t", "arm-zephyr-eabi")
-    print("Using", sdk_path())
+    if resume:
+        if not config.is_file() or not (ROOT / "zephyr/scripts/west_commands/sdk.py").is_file():
+            raise SystemExit("Missing west workspace or Zephyr checkout. Run board.py setup first.")
+    else:
+        run(PY, "-m", "pip", "install", "west==1.5.0")
+        if not config.exists():
+            west("init", "-l", "GIGA")
+        west("update", "--narrow", "--fetch-opt=--depth=1")
+        run(PY, "-m", "pip", "install", "-r", ROOT / "zephyr/scripts/requirements-base.txt",
+            "zeroconf==0.154.1")
+        west("blobs", "--allow-regex", BLOBS, "fetch", "hal_infineon")
+    print("Using", install_sdk())
     install_dfu()
     print("Setup finished. Edit the ignored arduino_secrets.h before building for Wi-Fi.")
 
@@ -196,13 +260,13 @@ def dfu(flash=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["setup", "build", "clean-build", "check", "dfu",
+    parser.add_argument("action", choices=["setup", "resume", "build", "clean-build", "check", "dfu",
                                            "flash", "ports", "monitor"])
     parser.add_argument("port", nargs="?")
     args = parser.parse_args()
     os.environ["PATH"] = str(Path(PY).parent) + os.pathsep + os.environ["PATH"]
-    if args.action == "setup":
-        setup()
+    if args.action in ("setup", "resume"):
+        setup(resume=args.action == "resume")
     elif args.action in ("build", "clean-build"):
         build(args.action == "clean-build")
     elif args.action == "check":

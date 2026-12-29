@@ -13,7 +13,9 @@ A separate Linux x86-64 workspace was initialized from this manifest using Pytho
 
 Both images started at `0x08040000` and passed the vector and ELF-to-binary checks. A full build reported one unused local variable, `errors`, in upstream `drivers/sdhc/sdhc_stm32.c` with logging disabled. The Windows x64 dfu-util archive's hash, filename and extraction were checked on Linux. No board was flashed.
 
-All 12 host tests passed. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+All 20 host tests passed. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+
+Eight SDK tests cover flat and nested installations, repeated setup, partial bundles, a registered SDK, conflicting directories and missing compiler output. They simulate Windows installer calls. The SDK 1.0.1 Windows archive and its setup arguments were checked separately. On Linux, the recovery test started with the minimal bundle already extracted under `sdk/zephyr-sdk-1.0.1`, finished the ARM toolchain installation and repeated `resume`. The offline build then selected that SDK and passed the image checks. A second run with an empty `sdk` parent also installed successfully and reused the SDK on retry.
 
 The media tests compile the firmware's partition parser, filesystem adapter and pinned FatFs with a file-backed disk. They run the read-only probe, a write test and two different snapshot filenames. They compare the partition metadata before and after and run the filesystem checker. The test matrix covers FAT32 and exFAT on MBR and GPT. Negative cases include corrupt primary and backup headers and tables, differing GPT headers, protection flags, multiple data partitions, overlap and out-of-range LBAs.
 
@@ -22,6 +24,7 @@ The media tests compile the firmware's partition parser, filesystem adapter and 
 From `ZephyrTest` after building, Windows can run the board-independent Python tests with
 
 ```powershell
+..\..\.venv\Scripts\python.exe .\tests\test_sdk.py -v
 ..\..\.venv\Scripts\python.exe .\tests\test_tools.py -v
 ```
 

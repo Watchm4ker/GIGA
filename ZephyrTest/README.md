@@ -49,10 +49,24 @@ Wait for `Setup finished`. The script initializes west from the local manifest, 
 | --- | --- |
 | `C:\z\.venv` and `C:\z\.west` | Workspace Python and west configuration |
 | `C:\z\zephyr` and `C:\z\modules` | Pinned upstream sources |
-| `C:\z\sdk` and `C:\z\dfu` | Fresh toolchain and Windows uploader |
+| `C:\z\sdk\zephyr-sdk-1.0.1` and `C:\z\dfu` | Fresh toolchain and Windows uploader |
 | `C:\z\GIGA\ZephyrTest` | Folder to open in VS Code |
 
-If a download fails, fix the reported tool or connectivity issue, then run the setup command again. Keep `.west` in place. Repeat setup after changing the manifest. No files inside the Zephyr installation need hand editing.
+### Resume after an SDK installation error
+
+If setup reached `west sdk install` and failed with `Destination path ...\sdk\zephyr-sdk-1.0.1 already exists`, **keep the SDK, virtual environment and west checkout**. The older script could miss an SDK extracted one level below its expected location.
+
+Open PowerShell at the workspace root containing `GIGA` and `.venv`. Run these commands one at a time. Stop if any command fails.
+
+```powershell
+git -C .\GIGA pull --ff-only
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py resume
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py build
+```
+
+`resume` skips the earlier module, Python package and radio firmware downloads. It checks `sdk` and `sdk\zephyr-sdk-1.0.1` for a usable ARM compiler. If the SDK bundle is present without the toolchain, it runs the bundle's installer. An occupied, unusable SDK directory is left intact. The helper can use `zephyr-sdk-1.0.1` at the workspace root as a fallback. On Windows it also finishes dfu-util setup. Look for `Setup finished` followed by `Image OK`. These commands leave the board untouched.
+
+For errors **before** the SDK step or after changing the manifest, fix the reported issue and run the full `setup` command again. Keep `.west` in place.
 
 ## 3. Choose offline or Wi-Fi testing
 
