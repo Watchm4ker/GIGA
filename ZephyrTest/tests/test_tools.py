@@ -1,4 +1,6 @@
 """Run in the ZephyrTest folder after a build. No serial port or board required."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 from pathlib import Path
 import shutil
@@ -62,6 +64,64 @@ class Guard(unittest.TestCase):
             self.assertTrue((board.APP / task["args"][0]).exists())
             if task.get("group", {}).get("isDefault"):
                 self.assertEqual(task["args"][1], "build")
+
+
+@unittest.skipUnless(board.local_sdk() or shutil.which("cc"), "Requires a C compiler")
+class WifiHeaders(unittest.TestCase):
+    def setUp(self):
+        ctx = self.enterContext
+        root = Path(ctx(TemporaryDirectory())) / "Workspace with spaces"
+        self.app = root / "ZephyrTest" / "arduino_secrets.h"
+        self.ref = root / "GigaCamera" / self.app.name
+        self.app.parent.mkdir(parents=True)
+        self.ref.parent.mkdir()
+        ctx(patch.object(board, "APP", self.app.parent))
+        if not board.local_sdk():
+            ctx(patch.object(board, "sdk_path", return_value=root))
+            ctx(patch.object(board, "compiler", return_value=shutil.which("cc")))
+        self.sample = (b'#ifndef WIFI_TEST_H\n#define WIFI_TEST_H\n'
+                       b'#define SECRET_SSID "fixture-name"\n'
+                       b'#define SECRET_PASS "fixture-key"\n#endif\n')
+        self.app.write_bytes(self.sample)
+
+    def compare(self, reference=None, fail=False):
+        messages = io.StringIO()
+        with redirect_stdout(messages), redirect_stderr(messages):
+            if fail:
+                with self.assertRaises(SystemExit) as exc:
+                    board.check_wifi(reference)
+                messages.write(str(exc.exception))
+            else:
+                board.check_wifi(reference)
+        output = messages.getvalue()
+        self.assertNotIn("fixture-", output)
+        return output
+
+    def test_same_compiled_strings(self):
+        other = self.sample.replace(b"fixture-key", rb'fixture\055" "key').replace(b"\n", b"\r\n")
+        self.ref.write_bytes(other)
+        self.assertIn("Passphrase matches", self.compare())
+        self.assertEqual(self.ref.read_bytes(), other)
+        self.assertEqual(self.app.read_bytes(), self.sample)
+        self.ref = self.ref.rename(self.ref.parent / "explicit.h")
+        self.assertIn("SSID matches", self.compare(self.ref))
+
+    def test_independent_mismatch(self):
+        self.ref.write_bytes(self.sample.replace(b"fixture-key", b"fixture-kez"))
+        self.assertIn("SSID matches\nPassphrase differs", self.compare(fail=True))
+        self.ref.write_bytes(self.sample.replace(b"fixture-name", b"fixture-name "))
+        self.assertIn("SSID differs\nPassphrase matches", self.compare(fail=True))
+
+    def test_refuse_unusable_inputs(self):
+        self.compare(fail=True)
+        self.compare(self.app, fail=True)
+        for invalid in (b"short", rb"fixture-\0key", b"fixture-key" * 6, b'fixture-key"'):
+            self.ref.write_bytes(self.sample.replace(b"fixture-key", invalid))
+            self.compare(fail=True)
+        self.ref.write_bytes(self.sample + b'#error "fixture-key"\n')
+        self.compare(fail=True)
+        self.app.unlink()
+        self.compare(fail=True)
 
 
 class RadioTransport(unittest.TestCase):
@@ -134,7 +194,7 @@ class Radio(unittest.TestCase):
             size = symbols.get_symbol_by_name("wifi_nvram_image_size")[0]["st_value"]
             start = symbols.get_symbol_by_name("wifi_nvram_image_data")[0]["st_value"] - board.START
         image = (board.OUT / "zephyr.bin").read_bytes()
-        for label in (b"GIGA radio v8", b"End n", b"Heartbeat %s", b"Errors by phase",
+        for label in (b"GIGA radio v9", b"WPA2 vs build", b"End n", b"Heartbeat %s", b"Errors by phase",
                       b"Join mode=", b"Join #"):
             self.assertTrue(label in image, label)
         nvram = (board.ROOT / "modules/hal/infineon/whd-expansion/WHD/COMPONENT_WIFI5/resources"

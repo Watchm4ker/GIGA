@@ -36,6 +36,19 @@
       ]
     },
     {
+      "label": "GIGA - Compare Wi-Fi headers",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "tools/board.py",
+        "check-wifi"
+      ],
+      "problemMatcher": []
+    },
+    {
       "label": "GIGA - Check image",
       "type": "process",
       "command": "${workspaceFolder}/../../.venv/bin/python",

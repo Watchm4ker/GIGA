@@ -4,7 +4,7 @@ Start here for a new **native Windows x64** workspace. The application runs on t
 
 The first milestone is a moving cyan bar and a reply to the serial command `i`. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
 
-**Bench status** — USB-A v3 passed file and camera BMP readback on GPT exFAT. Radio v7 verified the firmware and NVRAM, reported zero SDIO errors and saw four matching scan results. The join failed. V8 selects a node from the scan and records join events for the next [bench check](#v8-wi-fi-join). See the [validation notes](VALIDATION.md) for the hardware results so far.
+**Bench status** — USB-A v3 passed file and camera BMP readback on GPT exFAT. Radio v8 associated with a mesh node and timed out waiting for WPA2 message 3. SDIO reported zero errors. Start with the [local Wi-Fi check](#v9-check-the-wpa2-passphrase-path) before changing any access point settings. See the [validation notes](VALIDATION.md) for hardware results.
 
 ## 1. Install the Windows tools
 
@@ -130,7 +130,7 @@ If dfu-util reports a failure **after** `Submitting leave request`, the board ma
 
 ## 6. Run the bench checks
 
-Wi-Fi scans before joining. V8 selects the strongest eligible mesh node for this boot. The application gives the network worker up to 12 seconds before starting the panel, touch, camera and USB-A host. The screen can remain blank during this interval. Startup messages can precede the serial monitor. The five-second heartbeat is off by default. After the preview starts, type `i` for one status line or `n` for the network report. No Enter key is required.
+Wi-Fi scans before joining. The board selects the strongest eligible mesh node for this boot. The application gives the network worker up to 12 seconds before starting the panel, touch, camera and USB-A host. The screen can remain blank during this interval. Startup messages can precede the serial monitor. The five-second heartbeat is off by default. After the preview starts, type `i` for one status line or `n` for the network report. No Enter key is required.
 
 | Check | Expected result |
 | --- | --- |
@@ -181,11 +181,11 @@ git -C .\GIGA pull --ff-only
 
 Check the `GIGA 1DX NVRAM` build line for `embedded=634 bytes`. With Windows line endings you may see `input=674`. The build removes the extra carriage returns from a private build copy. No Git settings or west module files need changing.
 
-After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Leave USB-A empty for this radio check. Once the preview starts, type `n` and save the report through `End n`. If the join is pending, wait 10 seconds and send `n` again. A reset starts a new scan. Startup diagnostics work even on an offline build. If the v8 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
+After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Leave USB-A empty for this radio check. Once the preview starts, type `n` and save the report through `End n`. If the join is pending, wait 10 seconds and send `n` again. A reset starts a new scan. Startup diagnostics work even on an offline build. If the v9 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
 
 | Report | What to check |
 | --- | --- |
-| `GIGA radio v8` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
+| `GIGA radio v9` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
 | `Startup` | Last recorded stage of power-up, card detection, function setup, block size or Wi-Fi Host Driver (WHD) startup. If `AIROC=-11`, use `stage`, `function`, `rc` and the hexadecimal `WHD` result to narrow down the failure. `function=-1` means no specific SDIO function applies. |
 | `SDMMC1 polling` | Check the negotiated bus width (normally 4), WHD chip ID (expected 43430 on a 1DX) and number of 32-bit FIFO reads. A chip ID of zero can mean startup stopped before the firmware request. |
 | `FIFO word count` | Appears if the driver returned success but read a different number of words than requested. The application stops that transfer with an I/O error. |
@@ -194,6 +194,7 @@ After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader)
 | `FW blocks` | Expect `phase=done verified=421376/421376`. This checks 823 complete 512-byte blocks against the embedded image. On a mismatch, the verified count is the first differing offset. On a read error it is the start of the failed block. |
 | `NVRAM CMD53/4` | Expect `phase=done verified=634/634 rc=0x00000000`. If all three checks pass with `wifi=0`, the next step is to trace the rest of WHD startup. |
 | `WHD scan-start` and `join` | These are the original Infineon return codes. Scan start success (`0x00000000`) means the request was accepted. Check `Wi-Fi scan` for completion. If Zephyr reports `join=-11`, capture the WHD join code, `pending` or `not-started`. |
+| `WPA2 vs build` | The join request and outgoing passphrase command are compared separately with the compiled value. See [the WPA2 check](#v9-check-the-wpa2-passphrase-path). |
 | `Join mode` | `specific` uses the selected BSSID and channel. `ssid` uses the standard join. `candidates` counts eligible scan records. Channel, RSSI in dBm and advertised WHD security flags describe the strongest candidate. `ms` measures the join call, including any driver timeout. |
 | `Join #` | The last 12 events appear in time order. Each line includes milliseconds from the start of the join, the event, WHD status and reason, and the driver's join flags after processing the event. |
 | `F2 padded` | Counts WLAN reads and writes that needed a final partial block. `errors` counts failed padded calls. `WHD reads` separates successful reads (including credit updates), empty or invalid headers (`tag`), SDIO receive failures and other WHD failures. |
@@ -204,6 +205,32 @@ After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader)
 | `Wi-Fi` | `up` reports interface activation, `scan` reports discovery and `join` reports association. `seen` counts scan result events and `matches` counts those with the configured SSID. Check `link` for current association. If `wifi=0` the worker stops before scanning. Save the whole `n` output for troubleshooting. Leave the secrets file and firmware binary private. |
 
 Capture the **whole** `n` report. `not-started` means that stage was never reached. `range` rejects an invalid transfer before any write. `write` and `read` identify the failed operation. `mismatch` means data differed and `padding` means only the alignment bytes differed. For the two `CMD53/4` tests, `verified` counts matching payload bytes, `first-bad` starts at zero within the region and `mismatches` includes padding. On a mismatch, `match-last-write` counts words equal to the final padded write and `zero` counts all-zero words. No radio payload is logged.
+
+### V9 check the WPA2 passphrase path
+
+The v8 board reached `ASSOC` and `LINK_UP`, then reported `WAIT_M3 reason=527` and a deauthentication. The initial association succeeded. The WPA2 four-way handshake did not finish. [Infineon's WHD reference](https://infineon.github.io/wifi-host-driver/html/whd__types_8h.html) lists a different passphrase as one possible reason for an M3 timeout. [WHD issue 18](https://github.com/Infineon/wifi-host-driver/issues/18) includes the same `0x290` state after deauthentication. Keep the network configuration unchanged for the first comparison.
+
+**Before flashing**, run **GIGA - Compare Wi-Fi headers** in VS Code or use PowerShell. No board connection is needed.
+
+```powershell
+Set-Location N:\Zephyr
+git -C .\GIGA pull --ff-only
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py check-wifi
+```
+
+The check compares `ZephyrTest\arduino_secrets.h` with the first local header it finds in `GigaCamera` or `MeshProbe`, in that order. It names the chosen sketch. If the working sketch is in a different checkout, supply its **trusted header path** as the last argument. Replace the example path with the real one. Never enter credentials on the command line.
+
+```powershell
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py check-wifi "C:\Arduino\GigaCamera\arduino_secrets.h"
+```
+
+The checker uses the Zephyr SDK to compare the two C string definitions after interpreting escapes. It suppresses compiler diagnostics, does not modify either file and does not contact the network. It does not inspect an older flashed image. The reference must contain the same `SECRET_SSID` and `SECRET_PASS` definitions used by the working sketch. If either value differs, correct just that definition in the ignored ZephyrTest header. If neither reference file is available, verify the local definitions privately against the current network configuration.
+
+**After checking**, run `.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py clean-build`, [flash the M7](#5-install-with-the-arduino-dfu-bootloader) and send `n` once the preview starts. Read the `WPA2 vs build` line together with the join events.
+
+- `request=match` means AIROC passed WHD the same passphrase bytes compiled into the app. `command=match` means the same bytes were in the outgoing [WHD passphrase command](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/src/whd_wifi_api.c#L658-L686) immediately before the SDIO write. Neither comparison verifies the access point's configuration or the radio's receipt.
+- `different` identifies a discrepancy at the indicated step. `format` means the outgoing command layout failed validation. `unseen` means the check never saw the expected command. If `pending`, wait ten seconds and send `n` again.
+- Success requires `join=0 link=1`. If both checks match and `WAIT_M3` repeats, check the access point's connection log for this attempt. A separate test with a trusted 2.4 GHz WPA2-Personal hotspot can help isolate the mesh. Keep WPA2 enabled, restore the original local header after the test and rebuild.
 
 ### V8 Wi-Fi join
 

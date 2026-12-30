@@ -8,18 +8,20 @@ A separate Linux x86-64 workspace was initialized from this manifest using Pytho
 
 | Configuration | Flash of 786,432 | Internal RAM of 524,288 | SDRAM of 8,388,608 |
 | --- | ---: | ---: | ---: |
-| No secrets header | 725,700 | 233,717 | 1,382,400 |
-| Test SSID and dummy passphrase | 731,588 | 240,245 | 1,382,400 |
+| No secrets header | 726,056 | 233,717 | 1,382,400 |
+| Test SSID and dummy passphrase | 731,976 | 240,245 | 1,382,400 |
 
 Both images started at `0x08040000` and passed the vector and ELF-to-binary checks. A full build reported one unused local variable, `errors`, in upstream `drivers/sdhc/sdhc_stm32.c` with logging disabled. The Windows x64 dfu-util archive's hash, filename and extraction were checked on Linux. No board was flashed.
 
-All 31 host tests passed for both v8 images. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+All 34 host tests passed for both v9 images. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
 
 The radio tests check the generated device tree for the SDMMC1 radio and clock divisors, confirm that the startup hooks and timing adapter survived linking and compare the embedded CYW4343W firmware, 1DX NVRAM and regulatory data with their sources. These hooks depend on the pinned Zephyr SD stack and Infineon driver. Recheck them when updating the manifest.
 
 The [word transfer simulation](tests/radio_nvram.c) models the 45-byte firmware tail and the 634-byte configuration. It injects transport failures at every word and mismatches at every byte, including the padding. It also checks complete corruption, partial words, invalid ranges, cleanup failure, and preservation of the four-byte NVRAM length field. It reproduces the v5 counts with a repeated final word and distinguishes this case from zero-filled reads. It passed with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 For v6 the ELF and configuration checks confirm polling, the SDMMC FIFO hook and the actual firmware tail statistics. The linked M7 code calls the hook in both the bulk and short FIFO read routines. A separate simulation checked 823 blocks, corrupt bytes at the beginning, 512-byte and 32 KiB boundaries and the end, and a failed read at offset 32768. It also tested 1–1024 byte FIFO reads, a wrapping count, missing and extra words, and exclusion of a second controller.
+
+The v9 header tests compare synthetic C definitions including alternate escapes, adjacent string literals, shared include guards, CRLF, spaces in paths and separate SSID and passphrase differences. They check missing files, embedded NULs, invalid lengths, compiler failures and suppression of values in the output. The [packet test](tests/radio_packets.c) checks a synthetic outgoing passphrase command, individual byte changes, truncation, an invalid key length, unrelated traffic, padding and buffer cleanup. The packet and join tests passed with AddressSanitizer and UndefinedBehaviorSanitizer. The linked M7 code uses a 70-byte WHD passphrase structure within a 98-byte SDPCM frame. No private user header or hardware was available on the build host.
 
 The [v8 join test](tests/radio_join.c) feeds 13 synthetic scan records into the firmware callbacks. Four are eligible. It checks selection by RSSI, WPA2-AES retention, buffer reuse, aborted and incomplete scans, callback forwarding and event ordering. It injects a key timeout, clears the simulated driver's flags and checks that two reports retain the same final 12 events. The test passed under AddressSanitizer and UndefinedBehaviorSanitizer. Inspection of the linked M7 image confirmed the calls to the scan, join and event registration wrappers and both WHD join paths. The simulator does not perform an over-the-air join.
 
@@ -29,7 +31,7 @@ Separate host simulations exercised the pinned Zephyr SDIO helper with multibloc
 
 A mock console clock checked the default silence, one-shot `i`, `h` on and off, and five-second intervals. The connected, failed join, unavailable radio and offline report simulations reached `End n`. Each group fit within 512 bytes after CRLF conversion, including a simulated mismatch. Test the actual USB scheduling and serial monitor on the board.
 
-A separate offline build used the Murata text checked out by Git with `core.autocrlf=true`. This increased the file from 634 to 674 bytes. The [pinned WHD reader](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/resources/resource_imp/whd_resources.c#L262-L281) replaces LF with NUL and leaves CR in the fields. With build-time LF normalization the entire offline flash image was byte-identical to the LF build. All 31 tests passed again. The v3 log did not record the input size, so it cannot establish which line endings were present.
+A separate offline build used the Murata text checked out by Git with `core.autocrlf=true`. This increased the file from 634 to 674 bytes. The [pinned WHD reader](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/resources/resource_imp/whd_resources.c#L262-L281) replaces LF with NUL and leaves CR in the fields. With build-time LF normalization the entire offline flash image was byte-identical to the LF build. All 34 tests passed again. The v3 log did not record the input size, so it cannot establish which line endings were present.
 
 An ELF check verifies that TinyUSB's driver table calls the transfer guard and that the control, mass storage and data buffers are 32-byte aligned in AXI SRAM. Separate local simulations exercised a short data transfer, bad status, wrong direction, command failure, disconnection, timeouts in each USB phase, and a late completion after lockout. A simulated SDIO transport checked the radio hooks with lengths 1 through 1024, the two pinned resource sizes, all 256 high-byte patterns of the R5 status, response type restoration and interruption without a retry. These simulations do not model hardware timing or the radio's memory interface.
 
@@ -97,11 +99,17 @@ Both `n` reports reached `End n` with the same counters. Chip 43430 initialized 
 
 The scan succeeded with 13 results and four matches. The join returned `0x02000401` (`WHD_INVALID_JOIN_STATUS`), reported as `join=-11` by AIROC. The board ended at `phase=idle link=0` without addresses or listeners. The two snapshots show one completed attempt. V7 did not record the events needed to identify the reason.
 
+## Observed on the GIGA with v8
+
+Both reports recorded the same 9,237 ms join attempt. The scan returned 17 records and six matching candidates. The selected node advertised WPA2-AES on channel 2 at −33 dBm. Authentication, association and link-up succeeded by 2,227 ms. SSID selection succeeded at 2,278 ms. At 4,736 ms the supplicant timed out waiting for message 3 (`status=264 reason=527`). At 6,634 ms it reported deauthentication (`reason=526`) and `DEAUTH reason=2 mask=0x290`. A later reassociation brought the link back up at 6,960 ms with `mask=0x296`. There was no `KEYED` event. WHD returned `0x02000401` and Zephyr ended at `join=-11 link=0`.
+
+SDIO reported zero errors over 12,021 CMD52 and 2,453 CMD53 requests. The board verified all firmware and NVRAM bytes. These results locate the failure during WPA2 key exchange. They do not establish whether the configured passphrase differs from the access point's.
+
 ## Still to verify
 
 - Native Windows tool installation, VS Code task execution, WinUSB and DFU handoff to USB serial.
 - Actual GT911 coordinates, panel orientation, GC2145 clock and signal polarity, correct colour order and stable frame capture.
-- On v8, capture one `n` report through `End n`. Check the selected join mode, candidate count, event order, status, reason and join mask. Confirm that SDIO remains error-free and firmware and NVRAM still verify on cold boot and reset. Once associated, check DHCP, IPv6, DNS-SD and sustained requests while capturing and saving frames. Measure whether polling has a noticeable effect on frame rate.
+- Compare the local credentials privately with the working Arduino header. On v9, capture one `n` report through `End n`. Compare the two `WPA2 vs build` results with the join events. Confirm SDIO and firmware verification on cold boot and reset. Once associated, check DHCP, IPv6, DNS-SD and sustained requests while capturing and saving frames. Measure whether polling has a noticeable effect on frame rate.
 - Confirm the saved files on a PC after reconnecting the drive. The GIGA readback can include data still in the drive's cache. Other flash drives and native Zephyr FAT32 writes still need separate hardware checks.
 
 A working Arduino/Mbed configuration is documented in [the board notes](../AGENTS.md). Zephyr uses different drivers. Results for one runtime do not establish hardware compatibility for the other.

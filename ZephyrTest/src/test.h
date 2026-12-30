@@ -13,6 +13,7 @@ void radio_report(void);
 void network_start(void);
 void network_report(void);
 bool network_matches_ssid(const uint8_t *name, size_t length);
+bool network_matches_passphrase(const uint8_t *key, size_t length);
 const char *storage_state(void);
 void storage_start(void);
 void storage_command(char cmd);

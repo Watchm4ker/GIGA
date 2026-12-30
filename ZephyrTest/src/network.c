@@ -31,12 +31,21 @@ static int64_t start;
 
 static bool configured(void)
 {
-	return sizeof(ssid) > 1 && sizeof(ssid) <= 33 && sizeof(pass) >= 9 && sizeof(pass) <= 64;
+	return sizeof(ssid) > 1 && sizeof(ssid) <= 33 && sizeof(pass) >= 9 && sizeof(pass) <= 64 &&
+	       !memchr(ssid, 0, sizeof(ssid) - 1) && !memchr(pass, 0, sizeof(pass) - 1);
 }
 
 bool network_matches_ssid(const uint8_t *name, size_t length)
 {
 	return configured() && name && length == sizeof(ssid) - 1 && !memcmp(name, ssid, length);
+}
+
+bool network_matches_passphrase(const uint8_t *key, size_t length)
+{
+	if (!configured() || !key || length != sizeof(pass) - 1) return false;
+	uint8_t diff = 0;
+	for (size_t i = 0; i < length; ++i) diff |= pass[i] ^ key[i];
+	return diff == 0;
 }
 
 static void event(struct net_mgmt_event_callback *cb, uint64_t id, struct net_if *iface)
@@ -264,7 +273,7 @@ void network_start(void)
 {
 	if (!configured()) {
 		radio_phase_set(RADIO_IDLE);
-		printk("Offline - check arduino_secrets.h (SSID 1-32, WPA2 passphrase 8-63 bytes)\n");
+		printk("Offline - check arduino_secrets.h (SSID 1-32, WPA2 passphrase 8-63 bytes, no embedded NUL)\n");
 		return;
 	}
 	start = k_uptime_get();

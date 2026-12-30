@@ -230,6 +230,63 @@ def build(clean=False):
     return check_image()
 
 
+def check_wifi(reference=None):
+    """Compare trusted sketch headers locally, without flashing or changing either file."""
+    local = APP / "arduino_secrets.h"
+    if not local.is_file():
+        raise SystemExit("ZephyrTest has no arduino_secrets.h. The example is offline.")
+    if reference:
+        other = Path(reference).expanduser()
+        label = "reference"
+    else:
+        candidates = (APP.parent / name / local.name for name in ("GigaCamera", "MeshProbe"))
+        other = next((p for p in candidates if p.is_file()), None)
+        label = other.parent.name if other else None
+    if not other or not other.is_file():
+        raise SystemExit("Supply the working Arduino header path after check-wifi. "
+                         "Do not enter a passphrase.")
+    if other.samefile(local):
+        raise SystemExit("Select the working Arduino sketch's header, a separate file.")
+
+    # Expand each header in isolation so shared include guards work. Keep all
+    # values in pipes. Even a compiler diagnostic can quote an entire define.
+    cc = [compiler(sdk_path()), "-x", "c", "-std=c11", "-Werror"]
+
+    def declarations(header, prefix):
+        source = (f"static const char {prefix}_ssid[] = SECRET_SSID;\n"
+                  f"static const char {prefix}_pass[] = SECRET_PASS;\n").encode()
+        pp = subprocess.run([*cc, "-E", "-P", "-imacros", header.resolve(), "-"],
+                            input=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if pp.returncode:
+            raise SystemExit("Could not preprocess the Wi-Fi headers. Check their syntax locally.")
+        return pp.stdout
+
+    def valid(source):
+        return subprocess.run([*cc, "-fsyntax-only", "-"], input=source,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+    source = declarations(local, "app") + declarations(other, "ref")
+    for prefix in ("app", "ref"):
+        for field, low, high in (("ssid", 1, 32), ("pass", 8, 63)):
+            name = f"{prefix}_{field}"
+            source += (f'_Static_assert(sizeof({name}) > {low} && sizeof({name}) <= {high + 1} '
+                       f'&& __builtin_strlen({name}) == sizeof({name}) - 1, "invalid");\n').encode()
+    if not valid(source):
+        raise SystemExit("Check both headers for valid C strings, embedded NULs and WPA2 lengths.")
+    print(f"Comparing ZephyrTest with {label} using the Zephyr SDK.")
+    match = True
+    for field, title in (("ssid", "SSID"), ("pass", "Passphrase")):
+        equal = (f"sizeof(app_{field}) == sizeof(ref_{field}) && "
+                 f"__builtin_memcmp(app_{field}, ref_{field}, sizeof(app_{field})) == 0")
+        same = valid(source + f'_Static_assert({equal}, "different");\n'.encode())
+        if not same and not valid(source + f'_Static_assert(!({equal}), "same");\n'.encode()):
+            raise SystemExit("Compiler could not compare the Wi-Fi definitions.")
+        print(title, "matches" if same else "differs")
+        match &= same
+    if not match:
+        raise SystemExit("Review the local definitions, then clean-build and flash the M7.")
+
+
 def dfu_tool():
     if os.name == "nt":
         return str(ROOT / "dfu/dfu-util.exe")
@@ -260,9 +317,10 @@ def dfu(flash=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["setup", "resume", "build", "clean-build", "check", "dfu",
-                                           "flash", "ports", "monitor"])
-    parser.add_argument("port", nargs="?")
+    parser.add_argument("action", choices=["setup", "resume", "build", "clean-build", "check",
+                                           "check-wifi", "dfu", "flash", "ports", "monitor"])
+    parser.add_argument("argument", nargs="?",
+                        help="Monitor port or trusted Arduino header path for check-wifi")
     args = parser.parse_args()
     os.environ["PATH"] = str(Path(PY).parent) + os.pathsep + os.environ["PATH"]
     if args.action in ("setup", "resume"):
@@ -271,14 +329,16 @@ def main():
         build(args.action == "clean-build")
     elif args.action == "check":
         check_image()
+    elif args.action == "check-wifi":
+        check_wifi(args.argument)
     elif args.action in ("dfu", "flash"):
         dfu(args.action == "flash")
     elif args.action == "ports":
         run(PY, "-m", "serial.tools.list_ports", "-v")
     elif args.action == "monitor":
-        if not args.port:
+        if not args.argument:
             parser.error("Give the running board's COM port, e.g. monitor COM7")
-        run(PY, "-m", "serial.tools.miniterm", args.port, "115200", "--raw")
+        run(PY, "-m", "serial.tools.miniterm", args.argument, "115200", "--raw")
 
 
 if __name__ == "__main__":
