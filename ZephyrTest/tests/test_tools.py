@@ -66,7 +66,7 @@ class Guard(unittest.TestCase):
 
 class RadioTransport(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cc"), "Requires a native C compiler")
-    def test_nvram(self):
+    def test_firmware_tail_and_nvram(self):
         with TemporaryDirectory() as tmp:
             exe = Path(tmp) / "test_nvram.exe"
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I",
@@ -102,8 +102,8 @@ class Radio(unittest.TestCase):
                          "__wrap_sdio_set_block_size", "__wrap_whd_init",
                          "__wrap_whd_bus_sdio_attach", "__wrap_whd_wifi_on",
                          "__wrap_whd_get_resource_block", "__wrap_whd_bus_transfer_backplane_bytes",
-                         "whd_bus_set_backplane_window", "whd_bus_write_register_value",
-                         "whd_bus_read_register_value"):
+                         "whd_bus_set_backplane_window", "whd_bus_write_backplane_value",
+                         "whd_bus_read_backplane_value", "whd_bus_sdio_cmd53"):
                 self.assertTrue(symbols.get_symbol_by_name(name), name)
             self.assertEqual(symbols.get_symbol_by_name("wifi_firmware_image_size")[0]["st_value"],
                              421421)

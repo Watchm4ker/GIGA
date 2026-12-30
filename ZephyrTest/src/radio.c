@@ -32,7 +32,7 @@ static struct {
 	uint32_t clock;
 } boot = {.stage = "pre-init", .function = -1};
 static atomic_t cmd5, cmd52, cmd53, errors, last_error, last_bad_cmd;
-static atomic_t fault_info, fault_ms;
+static atomic_t fault_info, fault_ms, first_r5;
 
 /* WHD supplies a resource block and synchronously copies it to the radio.
  * Match the actual buffer, not a command number or a hard-coded address.
@@ -43,14 +43,30 @@ static struct {
 	uint32_t size;
 	whd_resource_type_t type;
 	uint32_t firmware;
-	struct nvram_progress nvram;
+	struct radio_word_progress tail, nvram;
 } download;
 
 int giga_sdhc_request(const struct device *host, struct sdhc_command *cmd, struct sdhc_data *data)
 {
 	if (host != bus) return sdhc_request(host, cmd, data);
+	/* Zephyr 4.5.1 sends combined native/SPI types. STM32 checks R5 flags
+	 * using an exact type match. Select native R5 for the GIGA SDIO host
+	 * so a rejected CMD53 can fail before waiting for DMA completion.
+	 */
+	uint32_t type = cmd->response_type;
+	bool r5 = (cmd->opcode == SDIO_RW_DIRECT || cmd->opcode == SDIO_RW_EXTENDED) &&
+		  (type & SDHC_NATIVE_RESPONSE_MASK) == SD_RSP_TYPE_R5;
+	if (r5) cmd->response_type = SD_RSP_TYPE_R5;
 	uint32_t start = k_uptime_get_32();
 	int rc = sdhc_request(host, cmd, data);
+	cmd->response_type = type;
+	if (r5) {
+		uint32_t flags = cmd->response[0] & SDMMC_SDIO_R5_ERRORBITS;
+		if (flags) {
+			atomic_cas(&first_r5, 0, (cmd->opcode << 16) | flags);
+			if (!rc) rc = -EIO;
+		}
+	}
 
 	/* GIGA's radio runs from its internal sleep clock. Leave the same
 	 * gap between SDIO commands as the Arduino GIGA Zephyr variant.
@@ -113,24 +129,26 @@ whd_result_t __wrap_whd_bus_transfer_backplane_bytes(whd_driver_t driver,
 	}
 	download.pending = NULL;
 	if (download.type == WHD_RESOURCE_WLAN_NVRAM) {
-		return radio_write_nvram(driver, address, data, size, &download.nvram);
+		return radio_write_words(driver, address, data, size, &download.nvram);
 	}
 
-	/* Keep firmware CMD53 writes in power-of-two chunks of 4..512 bytes. WHD
-	 * uses CMD52 for individual trailing bytes. Preserve every byte and
-	 * never replay a write whose completion status is unknown.
+	/* WHD supplies 1024-byte firmware blocks and a final short block.
+	 * Keep all complete 512-byte writes. The final 45 bytes of 4343WA1
+	 * exercise the same verified word path as NVRAM, avoiding a lone CMD52.
 	 */
-	while (size) {
-		uint32_t n = 512;
-		while (n > size) n >>= 1;
-		if (n < 4) n = 1;
+	while (size >= 512) {
 		whd_result_t rc = __real_whd_bus_transfer_backplane_bytes(driver, direction,
-									 address, n, data);
+									 address, 512, data);
 		if (rc) return rc;
-		download.firmware += n;
-		address += n;
-		data += n;
-		size -= n;
+		download.firmware += 512;
+		address += 512;
+		data += 512;
+		size -= 512;
+	}
+	if (size) {
+		whd_result_t rc = radio_write_words(driver, address, data, size, &download.tail);
+		download.firmware += download.tail.written;
+		return rc;
 	}
 	return WHD_SUCCESS;
 }
@@ -228,23 +246,34 @@ struct net_if *radio_iface(void)
 	return iface && net_if_is_wifi(iface) ? iface : NULL;
 }
 
+static void report_words(const char *name, const struct radio_word_progress *p)
+{
+	printk("%s CMD53/4 phase=%s verified=%u/%u rc=0x%08x\n", name,
+	       p->phase ? p->phase : "not-started", p->verified, p->requested, p->result);
+	if (p->mismatches) {
+		printk("%s first-bad=%u mismatches=%u (includes padding)\n",
+		       name, p->first_bad, p->mismatches);
+	}
+}
+
 void radio_report(void)
 {
 	struct net_if *iface = net_if_lookup_by_dev(radio);
-	printk("GIGA radio v4 SDMMC1=%d AIROC=%d iface=%d wifi=%d\n",
+	printk("GIGA radio v5 SDMMC1=%d AIROC=%d iface=%d wifi=%d\n",
 	       init_result(bus), init_result(radio), iface ? net_if_get_by_iface(iface) : 0,
 	       radio_iface() != NULL);
 	printk("Startup stage=%s function=%d rc=%d WHD=0x%08x\n",
 	       boot.stage, boot.function, boot.result, boot.whd);
 	printk("WHD confirmed bytes firmware=%u nvram=%u firmware-max-chunk=512\n",
 	       download.firmware, download.nvram.written);
-	printk("NVRAM CMD52 phase=%s verified=%u/%u rc=0x%08x\n",
-	       download.nvram.phase ? download.nvram.phase : "not-started",
-	       download.nvram.verified, download.nvram.requested, download.nvram.result);
+	report_words("FW tail", &download.tail);
+	report_words("NVRAM", &download.nvram);
 	printk("SDIO target=%u Hz gap=%u us CMD5=%d CMD52=%d CMD53=%d errors=%d last=CMD%d/%d\n",
 	       boot.clock, SETTLE_US, (int)atomic_get(&cmd5), (int)atomic_get(&cmd52),
 	       (int)atomic_get(&cmd53), (int)atomic_get(&errors),
 	       (int)atomic_get(&last_bad_cmd), (int)atomic_get(&last_error));
+	uint32_t r5 = atomic_get(&first_r5);
+	if (r5) printk("First R5 error CMD%u flags=0x%04x\n", r5 >> 16, r5 & 0xffffu);
 	uint32_t info = atomic_get(&fault_info);
 	if (info) {
 		printk("CMD53 failure %s function=%u %s bytes=%u elapsed=%u ms\n",
