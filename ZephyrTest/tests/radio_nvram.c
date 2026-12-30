@@ -12,7 +12,7 @@ typedef void *whd_driver_t;
 #define WHD_WLAN_SDIO_ERROR 2
 #define TIMEOUT 0xffffff8cu
 
-enum fault { NONE, WRITE, READ, MISMATCH, ALL_BAD };
+enum fault { NONE, WRITE, READ, MISMATCH, ALL_BAD, REPEAT_LAST, ZEROS };
 static enum fault fault;
 static unsigned base, size, padded, at, writes, reads, restores;
 static uint8_t ram[BACKPLANE_WINDOW_SIZE], data[634];
@@ -47,6 +47,8 @@ static whd_result_t whd_bus_read_backplane_value(whd_driver_t driver, uint32_t a
 	if (fault == ALL_BAD) {
 		for (unsigned i = 0; i < 4; ++i) out[i] ^= 1;
 	}
+	if (fault == REPEAT_LAST) memcpy(out, ram + (base & BACKPLANE_ADDRESS_MASK) + padded - 4, 4);
+	if (fault == ZEROS) memset(out, 0, 4);
 	return 0;
 }
 
@@ -64,6 +66,7 @@ static void run(enum fault test, const char *phase, whd_result_t expected)
 	assert(restores == (test == WRITE || test == READ));
 	assert(writes == (test == WRITE ? at + 4 : padded));
 	assert(reads == (test == WRITE ? 0 : test == READ ? at + 4 : padded));
+	assert(p.words_read == (test == READ ? at : reads) / 4);
 	assert(p.written == (test == WRITE ? at : size));
 	assert(p.verified == (test == WRITE || test == ALL_BAD ? 0 :
 			      test == READ ? at : size - (test == MISMATCH && at < size)));
@@ -78,6 +81,29 @@ static void run(enum fault test, const char *phase, whd_result_t expected)
 	for (unsigned i = offset + (test == WRITE ? at : padded); i < sizeof(ram); ++i) {
 		assert(ram[i] == 0xaa);
 	}
+}
+
+/* Synthetic tail with the same two possible matches as the v5 observation.
+ * The full test compares patterns without copying the vendor image here.
+ */
+static void check_repeated_words(void)
+{
+	struct radio_word_progress p;
+	base = 0x66e00;
+	size = 45;
+	padded = 48;
+	for (unsigned i = 0; i < size; ++i) data[i] = i + 1;
+	data[26] = 0;
+	fault = REPEAT_LAST;
+	writes = reads = restores = 0;
+	assert(radio_write_words(ram, base, data, size, &p) == WHD_WLAN_SDIO_ERROR);
+	assert(p.first_bad == 0 && p.verified == 2 && p.mismatches == 43);
+	assert(p.words_read == 12 && p.last_word_matches == 12 && !p.zero_words);
+	fault = ZEROS;
+	writes = reads = restores = 0;
+	assert(radio_write_words(ram, base, data, size, &p) == WHD_WLAN_SDIO_ERROR);
+	assert(p.verified == 1 && p.mismatches == 44);
+	assert(p.words_read == 12 && !p.last_word_matches && p.zero_words == 12);
 }
 
 static void exercise(unsigned address, unsigned length)
@@ -103,6 +129,7 @@ int main(void)
 	exercise(0x7fd80, 634);
 	exercise(0x100, 3);
 	exercise(0x100, 4);
+	check_repeated_words();
 	struct radio_word_progress p;
 	writes = reads = restores = 0;
 	assert(radio_write_words(ram, 0x100, data, 0, &p) == WHD_BADARG);

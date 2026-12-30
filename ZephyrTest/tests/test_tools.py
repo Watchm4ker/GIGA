@@ -103,7 +103,8 @@ class Radio(unittest.TestCase):
                          "__wrap_whd_bus_sdio_attach", "__wrap_whd_wifi_on",
                          "__wrap_whd_get_resource_block", "__wrap_whd_bus_transfer_backplane_bytes",
                          "whd_bus_set_backplane_window", "whd_bus_write_backplane_value",
-                         "whd_bus_read_backplane_value", "whd_bus_sdio_cmd53"):
+                         "whd_bus_read_backplane_value", "whd_bus_sdio_cmd53",
+                         "whd_chip_get_chip_id", "__wrap_SDMMC_ReadFIFO", "fifo_words"):
                 self.assertTrue(symbols.get_symbol_by_name(name), name)
             self.assertEqual(symbols.get_symbol_by_name("wifi_firmware_image_size")[0]["st_value"],
                              421421)
@@ -120,6 +121,20 @@ class Radio(unittest.TestCase):
             payload = (blobs / path).read_bytes()
             # Keep both the private image and the vendor data out of failure messages.
             self.assertTrue(len(payload) > 0 and payload in image, path)
+
+    def test_radio_polling_and_tail(self):
+        config = (board.OUT / ".config").read_text()
+        self.assertIn("# CONFIG_SDHC_STM32_DMA_MODE is not set", config)
+        self.assertIn("CONFIG_SDHC_STM32_SDMMC=y", config)
+        firmware = board.ROOT / ("modules/hal/infineon/zephyr/blobs/img/whd/resources/"
+                                 "firmware/COMPONENT_4343W/4343WA1.bin")
+        payload = firmware.read_bytes()
+        self.assertEqual(divmod(len(payload), 512), (823, 45))
+        tail = payload[-45:]
+        repeated = (tail[-1:] + bytes(3)) * 12
+        self.assertEqual(tail.count(0), 1)
+        self.assertEqual(sum(a == b for a, b in zip(tail, repeated)), 2)
+        self.assertEqual(sum(a != b for a, b in zip(tail + bytes(3), repeated)), 43)
 
 
 @unittest.skipUnless((board.OUT / "zephyr.elf").exists(), "Build firmware first")

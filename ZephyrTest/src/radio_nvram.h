@@ -8,6 +8,7 @@ struct radio_word_progress {
 	const char *phase;
 	uint32_t requested, written, verified;
 	uint32_t first_bad, mismatches;
+	uint32_t words_read, last_word_matches, zero_words;
 	whd_result_t result;
 };
 
@@ -42,11 +43,17 @@ static whd_result_t radio_write_words(whd_driver_t driver, uint32_t address,
 	 * Stop on transport errors. Never repeat a write of uncertain status.
 	 */
 	p->phase = "read";
+	uint32_t last_word = 0;
+	uint32_t last_offset = (size - 1) & ~3u;
+	memcpy(&last_word, data + last_offset, size - last_offset);
 	for (uint32_t i = 0; i < size; i += 4) {
 		uint32_t word = 0;
 		uint8_t *bytes = (uint8_t *)&word;
 		p->result = whd_bus_read_backplane_value(driver, address + i, 4, bytes);
 		if (p->result) goto failed;
+		++p->words_read;
+		if (word == last_word) ++p->last_word_matches;
+		if (word == 0) ++p->zero_words;
 		for (uint32_t j = 0; j < 4; ++j) {
 			uint32_t offset = i + j;
 			uint8_t expected = offset < size ? data[offset] : 0;

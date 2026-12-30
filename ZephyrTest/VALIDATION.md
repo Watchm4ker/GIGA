@@ -8,18 +8,20 @@ A separate Linux x86-64 workspace was initialized from this manifest using Pytho
 
 | Configuration | Flash of 786,432 | Internal RAM of 524,288 | SDRAM of 8,388,608 |
 | --- | ---: | ---: | ---: |
-| No secrets header | 720,204 | 229,101 | 1,382,400 |
-| Test SSID and dummy passphrase | 726,028 | 235,629 | 1,382,400 |
+| No secrets header | 721,088 | 229,613 | 1,382,400 |
+| Test SSID and dummy passphrase | 726,904 | 236,141 | 1,382,400 |
 
 Both images started at `0x08040000` and passed the vector and ELF-to-binary checks. A full build reported one unused local variable, `errors`, in upstream `drivers/sdhc/sdhc_stm32.c` with logging disabled. The Windows x64 dfu-util archive's hash, filename and extraction were checked on Linux. No board was flashed.
 
-All 28 host tests passed for both v5 images. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+All 29 host tests passed for both v6 images. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
 
 The radio tests check the generated device tree for the SDMMC1 radio and clock divisors, confirm that the startup hooks and timing adapter survived linking and compare the embedded CYW4343W firmware, 1DX NVRAM and regulatory data with their sources. These hooks depend on the pinned Zephyr SD stack and Infineon driver. Recheck them when updating the manifest.
 
-The [word transfer simulation](tests/radio_nvram.c) models the 45-byte firmware tail and the 634-byte configuration. It injects transport failures at every word and mismatches at every byte, including the padding. It also checks complete corruption, partial words, invalid ranges, cleanup failure, and preservation of the four-byte NVRAM length field. It passed with AddressSanitizer and UndefinedBehaviorSanitizer.
+The [word transfer simulation](tests/radio_nvram.c) models the 45-byte firmware tail and the 634-byte configuration. It injects transport failures at every word and mismatches at every byte, including the padding. It also checks complete corruption, partial words, invalid ranges, cleanup failure, and preservation of the four-byte NVRAM length field. It reproduces the v5 counts with a repeated final word and distinguishes this case from zero-filled reads. It passed with AddressSanitizer and UndefinedBehaviorSanitizer.
 
-A separate offline build used the Murata text checked out by Git with `core.autocrlf=true`. This increased the file from 634 to 674 bytes. The [pinned WHD reader](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/resources/resource_imp/whd_resources.c#L262-L281) replaces LF with NUL and leaves CR in the fields. With build-time LF normalization the entire offline flash image was byte-identical to the LF build. All 28 tests passed again. The v3 log did not record the input size, so it cannot establish which line endings were present.
+For v6 the ELF and configuration checks confirm polling, the SDMMC FIFO hook and the actual firmware tail statistics. The linked M7 code calls the hook in both the bulk and short FIFO read routines. A separate simulation checked 823 blocks, corrupt bytes at the beginning, 512-byte and 32 KiB boundaries and the end, and a failed read at offset 32768. It also tested 1–1024 byte FIFO reads, a wrapping count, missing and extra words, and exclusion of a second controller.
+
+A separate offline build used the Murata text checked out by Git with `core.autocrlf=true`. This increased the file from 634 to 674 bytes. The [pinned WHD reader](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/resources/resource_imp/whd_resources.c#L262-L281) replaces LF with NUL and leaves CR in the fields. With build-time LF normalization the entire offline flash image was byte-identical to the LF build. All 29 tests passed again. The v3 log did not record the input size, so it cannot establish which line endings were present.
 
 An ELF check verifies that TinyUSB's driver table calls the transfer guard and that the control, mass storage and data buffers are 32-byte aligned in AXI SRAM. Separate local simulations exercised a short data transfer, bad status, wrong direction, command failure, disconnection, timeouts in each USB phase, and a late completion after lockout. A simulated SDIO transport checked the radio hooks with lengths 1 through 1024, the two pinned resource sizes, all 256 high-byte patterns of the R5 status, response type restoration and interruption without a retry. These simulations do not model hardware timing or the radio's memory interface.
 
@@ -69,11 +71,17 @@ At 12 MHz WHD acknowledged 421,421 firmware bytes and zero NVRAM bytes. A 512-by
 
 At 12 MHz the board reported 4,714 CMD52 and 829 CMD53 requests with no reported transport errors. WHD reported 421,421 firmware bytes and 634 configuration bytes written. The first CMD52 readback differed and the application returned `WHD_WLAN_SDIO_ERROR` (`0x020007f3`). The remaining 633 bytes were never checked. The log cannot distinguish a write problem from a read problem or rule out a card status error. The radio failed before scanning.
 
+## Observed on the GIGA with v5
+
+WHD reported 421,421 firmware bytes written, 848 CMD53 calls, zero reported SDIO errors and `FW tail CMD53/4 phase=mismatch verified=2/45`. There were 43 mismatches from offset zero. The 43 unmatched payload bytes account for all mismatches, so the three zero-fill bytes matched. Verification stopped startup with `0x020007f3` before NVRAM and before the scan.
+
+The pinned firmware tail has one zero byte. Repeating its final padded word would match payload offsets 26 and 44 and the three fill bytes. This reproduces the totals, while an all-zero read gives one payload match and 44 mismatches. The v5 counters do not prove what was returned or whether the write or read failed.
+
 ## Still to verify
 
 - Native Windows tool installation, VS Code task execution, WinUSB and DFU handoff to USB serial.
 - Actual GT911 coordinates, panel orientation, GC2145 clock and signal polarity, correct colour order and stable frame capture.
-- Check `GIGA radio v5`, WHD byte counts, both `CMD53/4` lines, `SDIO` and any `First R5 error` or `CMD53 failure` line on a cold boot and after reset. Verify early connection to the WPA2 mesh, DHCP and sustained IPv6 traffic, DNS-SD and repeated requests during concurrent capture and writes.
+- On a cold boot and after reset, check `GIGA radio v6`, `SDMMC1 polling`, `FW tail`, `FW blocks`, `NVRAM` and any FIFO, R5 or CMD53 errors. Check association, DHCP, IPv6, DNS-SD and sustained requests while capturing and saving frames. Measure whether polling has a noticeable effect on frame rate.
 - Confirm the saved files on a PC after reconnecting the drive. The GIGA readback can include data still in the drive's cache. Other flash drives and native Zephyr FAT32 writes still need separate hardware checks.
 
 A working Arduino/Mbed configuration is documented in [the board notes](../AGENTS.md). Zephyr uses different drivers. Results for one runtime do not establish hardware compatibility for the other.
