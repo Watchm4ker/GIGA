@@ -2,9 +2,9 @@
 
 Start here for a new **native Windows x64** workspace. The application runs on the STM32H747 **M7**. It exercises the GIGA Display Shield, GT911 touch controller, GC2145 camera, onboard Wi-Fi and USB-A storage together. USB-C provides programming and a serial console.
 
-The first milestone is a moving cyan bar and a repeating serial heartbeat. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
+The first milestone is a moving cyan bar and a reply to the serial command `i`. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
 
-**Bench status** — On hardware, USB-A v3 passed both test file and camera BMP readback on GPT exFAT. Radio v5 found a mismatch in the firmware tail before the NVRAM transfer. Radio v6 uses SDMMC1 polling and checks the complete firmware before continuing. See the [validation notes](VALIDATION.md) for builds and remaining hardware checks.
+**Bench status** — USB-A v3 passed file and camera BMP readback on GPT exFAT. Radio v6 verified all firmware and NVRAM bytes and initialized the radio with SDMMC1 polling. The link indicator remained amber and USB-C cut off the report at byte 512. V7 changes the WLAN packet transfers and reports association first. See the [validation notes](VALIDATION.md) for the bench results and open checks.
 
 ## 1. Install the Windows tools
 
@@ -126,20 +126,21 @@ $python = '..\..\.venv\Scripts\python.exe'
 
 **If Windows cannot open the DFU device**, double-tap RST and check Device Manager → Properties → Details → Hardware IDs. For `USB\VID_2341&PID_0366` in DFU mode, [dfu-util requires a compatible WinUSB driver](https://dfu-util.sourceforge.net/). If needed, use [Zadig](https://zadig.akeo.ie/) to install WinUSB for that exact DFU interface. Leave the normal USB serial port, storage drive, USB hubs and STM32 ROM loader unchanged. If you see `0483:df11`, release BOOT0, reset normally and double-tap RST again. Never mass erase.
 
-If dfu-util reports a failure **after** `Submitting leave request`, the board may already have restarted. Check for a new serial port and the heartbeat before retrying. For recovery, double-tap RST and reflash, or upload the previous Arduino M7 sketch from its original environment. The original working camera project is preserved on [usb-exfat](https://github.com/Watchm4ker/GIGA/tree/0daf345c2d140f6ae3c68f8f905997d4cbda307c/GigaCamera).
+If dfu-util reports a failure **after** `Submitting leave request`, the board may already have restarted. Check for a new serial port and a reply to `i` before retrying. For recovery, double-tap RST and reflash, or upload the previous Arduino M7 sketch from its original environment. The original working camera project is preserved on [usb-exfat](https://github.com/Watchm4ker/GIGA/tree/0daf345c2d140f6ae3c68f8f905997d4cbda307c/GigaCamera).
 
 ## 6. Run the bench checks
 
-Wi-Fi scans before joining by SSID. Multiple mesh BSSIDs are expected. The application gives the network worker up to 12 seconds before starting the panel, touch, camera and USB-A host. The screen can remain blank during this interval. Startup messages can precede the serial monitor. The five-second heartbeat and `i` / `n` reports are available afterwards.
+Wi-Fi scans before joining by SSID. Multiple mesh BSSIDs are expected. The application gives the network worker up to 12 seconds before starting the panel, touch, camera and USB-A host. The screen can remain blank during this interval. Startup messages can precede the serial monitor. The five-second heartbeat is off by default. After the preview starts, type `i` for one status line or `n` for the network report. No Enter key is required.
 
 | Check | Expected result |
 | --- | --- |
 | Display and SDRAM | Portrait 480 × 800 panel, six bars across the top in red, green, blue, white, black and yellow. A cyan square moves along the bottom. |
 | Four indicators | Left to right, green means Wi-Fi associated, touch seen, recent camera frame and USB volume probed. Amber means pending or unavailable. |
 | `i` | Uptime increases. LCD, GT911 and GC2145 return `0` on successful initialization. Watch the frame count separately. |
+| `h` | Toggle the five-second serial heartbeat. The reply confirms on or off. Reset returns to quiet mode. The display animation and capture run in either mode. |
 | Touch | Tap the corners and centre. Look for a magenta marker and changing serial coordinates. The live preview can redraw over a marker. Touch never writes to storage. |
-| Camera | Cover and uncover the lens. The centre preview changes, `frames` advances and the heartbeat says `live`. The GC2145 uses I²C address `0x3C` and 320 × 240 RGB565, high byte first. Use `b` to toggle byte order if colours are wrong. |
-| `n` | Check `GIGA radio v6`, `FW tail`, `FW blocks` and `NVRAM` first. With credentials, look for `up=0 scan=0`, at least one matching entry, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. `-115` means pending or not attempted. A dash means no preferred address yet. Repeat after a few seconds. Reset to retry a failed join. |
+| Camera | Cover and uncover the lens. The centre preview changes, `frames` advances and `i` says `live`. The GC2145 uses I²C address `0x3C` and 320 × 240 RGB565, high byte first. Use `b` to toggle byte order if colours are wrong. |
+| `n` | Wait for `End n`. With credentials, look for `up=0 scan=0`, at least one match, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. A dash means no preferred address yet. `-115` means pending or unattempted. A second report is read-only. Reset to retry a failed join. |
 | `u` | Insert a backed-up **exFAT** test drive in USB-A. Wait for `detected` and send `u`. Look for `Read-only OK GPT exFAT`, `Read-only OK MBR exFAT` or `Read-only OK unpartitioned exFAT`, followed by the sector and cluster sizes. FAT32 still works with the same commands. |
 | `w` | Optional write test independent of the camera. A new `GIGA000.TST` or the next free name is created. Wait for `Readback OK` and CRC32. |
 | `s` | Optional snapshot. Requires a fresh camera frame. Wait for `Readback OK GIGA000.BMP` or the next free name. Open the 320 × 240 BMP on the PC and compare it with the preview. |
@@ -180,11 +181,11 @@ git -C .\GIGA pull --ff-only
 
 Check the `GIGA 1DX NVRAM` build line for `embedded=634 bytes`. With Windows line endings you may see `input=674`. The build removes the extra carriage returns from a private build copy. No Git settings or west module files need changing.
 
-After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Leave USB-A empty for this radio check. Type `n` at the heartbeat, then again a few seconds later. The startup diagnostics are available even on an offline build. If the v6 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
+After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Leave USB-A empty for this radio check. Once the preview starts, type `n`. Save through `End n` and repeat after 10 seconds without resetting. Compare the two error totals. Startup diagnostics work even on an offline build. If the v7 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
 
 | Report | What to check |
 | --- | --- |
-| `GIGA radio v6` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
+| `GIGA radio v7` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
 | `Startup` | Last recorded stage of power-up, card detection, function setup, block size or Wi-Fi Host Driver (WHD) startup. If `AIROC=-11`, use `stage`, `function`, `rc` and the hexadecimal `WHD` result to narrow down the failure. `function=-1` means no specific SDIO function applies. |
 | `SDMMC1 polling` | Check the negotiated bus width (normally 4), WHD chip ID (expected 43430 on a 1DX) and number of 32-bit FIFO reads. A chip ID of zero can mean startup stopped before the firmware request. |
 | `FIFO word count` | Appears if the driver returned success but read a different number of words than requested. The application stops that transfer with an I/O error. |
@@ -192,12 +193,23 @@ After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader)
 | `FW tail CMD53/4` | Expect `phase=done verified=45/45 rc=0x00000000`. A failure here leaves both later checks at `not-started`. |
 | `FW blocks` | Expect `phase=done verified=421376/421376`. This checks 823 complete 512-byte blocks against the embedded image. On a mismatch, the verified count is the first differing offset. On a read error it is the start of the failed block. |
 | `NVRAM CMD53/4` | Expect `phase=done verified=634/634 rc=0x00000000`. If all three checks pass with `wifi=0`, the next step is to trace the rest of WHD startup. |
-| `First R5 error` | If present, record the SDIO command and the card's error flags. Only status bits are shown. |
-| `CMD53 failure` | Appears after an extended transfer error. Save the direction, SDIO function, block or byte mode, length and elapsed time. A four-byte CMD53 in SDIO byte mode is expected for 32-bit radio RAM access. No transfer payload is printed. |
-| `SDIO` | `target` is the requested clock at the end of card initialization. CMD5 queries the radio, CMD52 accesses registers and CMD53 transfers data. Counts include failed attempts. `last` identifies the last failed command and return code when `errors` is nonzero. The expected CMD8 probe timeout is excluded. |
-| `Wi-Fi` | `up` reports interface activation, `scan` reports discovery and `join` reports association. If `wifi=0` the worker stops before scanning. Save the whole `n` output for troubleshooting. Leave the secrets file and firmware binary private. |
+| `WHD scan-start` and `join` | These are the original Infineon return codes. Scan start success (`0x00000000`) means the request was accepted. Check `Wi-Fi scan` for completion. If Zephyr reports `join=-11`, capture the WHD join code, `pending` or `not-started`. |
+| `F2 padded` | Counts WLAN reads and writes that needed a final partial block. `errors` counts failed padded calls. `WHD reads` separates successful reads (including credit updates), empty or invalid headers (`tag`), SDIO receive failures and other WHD failures. |
+| `Failures` and `Errors by phase` | Totals since boot. `abort` is a subset of failed CMD52 requests. `R5` overlaps the command counts. Each failed request belongs to the active phase when issued. `boot` includes WHD startup and `idle` includes a stopped worker or offline run. |
+| `Before R5` and `First R5` | Previous command and first flagged response. `0x0800` is a general SDIO error. F0 is bus control, F1 is backplane access and F2 carries WLAN packets. A four-byte F2 read can be a frame header. A failed F0 abort can follow a failed read. |
+| `Last extended` and `Last error` | The final CMD53 failure is shown separately when the last error was a different command. Check direction, function, mode, length, phase, status and elapsed milliseconds. `f2-offset` means a nonzero F2 offset. No command data or packet contents are printed. |
+| `SDIO` | `target` is the requested clock at the end of card initialization. CMD5 queries the radio, CMD52 accesses registers and CMD53 transfers data. Counts include failed attempts. The expected CMD8 probe timeout is excluded. |
+| `Wi-Fi` | `up` reports interface activation, `scan` reports discovery and `join` reports association. `seen` counts scan result events and `matches` counts those with the configured SSID. Check `link` for current association. If `wifi=0` the worker stops before scanning. Save the whole `n` output for troubleshooting. Leave the secrets file and firmware binary private. |
 
 Capture the **whole** `n` report. `not-started` means that stage was never reached. `range` rejects an invalid transfer before any write. `write` and `read` identify the failed operation. `mismatch` means data differed and `padding` means only the alignment bytes differed. For the two `CMD53/4` tests, `verified` counts matching payload bytes, `first-bad` starts at zero within the region and `mismatches` includes padding. On a mismatch, `match-last-write` counts words equal to the final padded write and `zero` counts all-zero words. No radio payload is logged.
+
+### V7 console and WLAN transfers
+
+The v6 report reached exactly 512 bytes including CRLF and the first `C` of `CMD53 failure`. The [CDC ACM console](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/subsys/usb/device_next/class/usbd_cdc_acm.c#L1141-L1171) can discard output once the current transmit buffer fills. The next buffer is assigned by delayed USB work. V7 prints connection status first, allows 8 ms for USB work between groups and provisions four buffers. Flow control stays off so an unplugged PC cannot stall the application. If `End n` is missing, wait and send `n` again.
+
+The [WHD reference implementation](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/src/bus_protocols/whd_bus_sdio_protocol.c#L1132-L1162) rounds block counts up. The [Zephyr AIROC adapter](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/wifi/infineon/airoc_whd_hal_sdio.c#L170-L196) passes the exact length to the [SDIO helper](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/subsys/sd/sdio.c#L174-L233). With multiple blocks supported, a 100-byte request can become 64 bytes at offset zero followed by 36 at offset 64.
+
+For WLAN function 2 block requests with a partial last block, [the v7 adapter](src/radio_packets.h) uses one aligned scratch buffer. It writes zero padding or copies back just the requested bytes after a successful read. It preserves the packet length in the frame, leaves F0, F1 and byte mode alone, and returns failures without retry. This tests one possible cause of the v6 errors. A successful link and clean SDIO reports still need confirmation on hardware.
 
 ### Why v6 uses polling
 
@@ -207,13 +219,13 @@ In Zephyr 4.5.1 the [STM32 interrupt handler](https://github.com/zephyrproject-r
 
 After verifying the tail, v6 reads back the rest of the firmware while the radio CPU is still held in reset. This takes another 823 block reads and uses one 512-byte scratch buffer. The next step is the 634-byte Murata board configuration in radio RAM. The Wi-Fi scan and network credentials come later.
 
-### Earlier radio changes retained in v6
+### Earlier radio settings
 
 The radio keeps the 12 MHz ceiling, 10 µs gap and all 823 full 512-byte firmware writes. For the final fragment and NVRAM it uses [WHD's four-byte backplane accessors](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/src/bus_protocols/whd_bus_sdio_protocol.c#L948-L1028). These select the 32-bit address window and issue four-byte CMD53 transfers. Each region has a separate readback pass. WHD still selects [where NVRAM and its length word go](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/src/bus_protocols/whd_bus_sdio_protocol.c#L2196-L2235). CMD52 remains in use for SDIO control and window selection.
 
 [Zephyr's SDIO layer](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/subsys/sd/sdio.c#L93-L149) combines native and SPI response types. The [STM32 error check](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L573-L600) matches the whole value. The application passes the native R5 type to SDMMC1 for CMD52 and CMD53, then restores the caller's type. An error that earlier builds missed can now appear in the report.
 
-Both clock rates divide evenly from the GIGA's 240 MHz PLL1Q clock. The pinned [STM32 driver](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1888-L1895) rounds the divider down, so a 25 MHz request could produce 30 MHz. [Arduino's GIGA configuration](https://github.com/arduino/ArduinoCore-zephyr/blob/f07865dd32be28e92ebdc2c90311f7c6b907e98f/variants/arduino_giga_r1_stm32h747xx_m7/arduino_giga_r1_stm32h747xx_m7.conf#L168-L170) also allows 10 µs after an SDIO request for the module's internal sleep clock. This application implements the delay locally because the pinned upstream driver lacks that setting. The timing changes still need testing on the board.
+Both clock rates divide evenly from the GIGA's 240 MHz PLL1Q clock. The pinned [STM32 driver](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1888-L1895) rounds the divider down, so a 25 MHz request could produce 30 MHz. [Arduino's GIGA configuration](https://github.com/arduino/ArduinoCore-zephyr/blob/f07865dd32be28e92ebdc2c90311f7c6b907e98f/variants/arduino_giga_r1_stm32h747xx_m7/arduino_giga_r1_stm32h747xx_m7.conf#L168-L170) also allows 10 µs after an SDIO request for the module's internal sleep clock. This application implements the delay locally because the pinned upstream driver lacks that setting. V6 verified firmware and NVRAM on this board with these settings.
 
 ## 7. Verify networking from Windows
 
@@ -238,7 +250,7 @@ Each run makes five fresh HTTP `GET /` requests on TCP 80 and five confirmable C
 & $python .\tools\probe.py 192.0.2.42 --rounds 30
 ```
 
-The board passes the combined check when the moving square, live preview, heartbeat and HTTP/CoAP counts continue, the probe finishes and the saved image reads back correctly. Record the first failing step, the `i` and `n` reports and any USB error. Redact addresses if sharing publicly. Never share the secrets header or compiled image.
+The board passes the combined check when the square keeps moving, the preview stays live, `i` responds and HTTP/CoAP counts advance, the probe finishes and the saved image reads back correctly. Record the first failing step, the `i` and `n` reports and any USB error. Redact addresses if sharing publicly. Never share the secrets header or compiled image.
 
 ## Project references
 

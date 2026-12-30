@@ -1,6 +1,13 @@
 #include <zephyr/dt-bindings/display/panel.h>
 #include <zephyr/dt-bindings/dma/stm32_dma.h>
 
+/* Four separate TX buffers for paced console output. Leave flow control
+ * off so a closed monitor cannot stall camera capture or radio startup.
+ */
+&board_cdc_acm_uart {
+	tx-fifo-size = <2048>;
+};
+
 /* Arduino's GIGA wiring. Start the panel and camera after the radio. */
 &zephyr_lcd_controller {
 	zephyr,deferred-init;

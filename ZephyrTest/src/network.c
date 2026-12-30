@@ -22,7 +22,7 @@ static K_SEM_DEFINE(scanned, 0, 1);
 static K_SEM_DEFINE(joined, 0, 1);
 static K_SEM_DEFINE(early, 0, 1);
 static struct net_mgmt_event_callback callback;
-static atomic_t matches, http_ok, coap_ok, listeners;
+static atomic_t seen, matches, http_ok, coap_ok, listeners;
 static atomic_t up_result = ATOMIC_INIT(-EINPROGRESS);
 static atomic_t scan_result = ATOMIC_INIT(-EINPROGRESS);
 static atomic_t join_result = ATOMIC_INIT(-EINPROGRESS);
@@ -39,6 +39,7 @@ static void event(struct net_mgmt_event_callback *cb, uint64_t id, struct net_if
 	if (iface != radio_iface()) return;
 	if (id == NET_EVENT_WIFI_SCAN_RESULT) {
 		const struct wifi_scan_result *r = cb->info;
+		atomic_inc(&seen);
 		if (r && r->ssid_length == sizeof(ssid) - 1 &&
 		    !memcmp(r->ssid, ssid, r->ssid_length)) atomic_inc(&matches);
 	} else if (id == NET_EVENT_WIFI_SCAN_DONE) {
@@ -55,16 +56,15 @@ static void event(struct net_mgmt_event_callback *cb, uint64_t id, struct net_if
 	}
 }
 
-void network_report(void)
+static void connection_report(void)
 {
-	radio_report();
 	if (!configured()) {
 		printk("Offline - set local arduino_secrets.h and rebuild\n");
 		return;
 	}
 	struct net_if *iface = radio_iface();
 	if (!iface) {
-		printk("Radio unavailable before scan. Check SDMMC1, AIROC and startup stage above.\n");
+		printk("Radio unavailable before scan. Check SDMMC1, AIROC and startup stage below.\n");
 		return;
 	}
 	char ip4[16] = "-", ip6[46] = "-";
@@ -72,11 +72,24 @@ void network_report(void)
 	struct net_in6_addr *v6 = net_if_ipv6_get_ll(iface, NET_ADDR_PREFERRED);
 	if (v4) net_addr_ntop(NET_AF_INET, v4, ip4, sizeof(ip4));
 	if (v6) net_addr_ntop(NET_AF_INET6, v6, ip6, sizeof(ip6));
-	printk("Wi-Fi up=%d scan=%d matches=%d join=%d link=%d IPv4=%s IPv6-LL=%s\n",
-	       (int)atomic_get(&up_result), (int)atomic_get(&scan_result), (int)atomic_get(&matches),
+	printk("Wi-Fi up=%d scan=%d seen=%d matches=%d join=%d link=%d IPv4=%s IPv6-LL=%s\n",
+	       (int)atomic_get(&up_result), (int)atomic_get(&scan_result),
+	       (int)atomic_get(&seen), (int)atomic_get(&matches),
 	       (int)atomic_get(&join_result), (int)atomic_get(&wifi_up), ip4, ip6);
 	printk(CONFIG_NET_HOSTNAME ".local listeners=%d/4 HTTP=%d CoAP=%d\n",
 	       (int)atomic_get(&listeners), (int)atomic_get(&http_ok), (int)atomic_get(&coap_ok));
+}
+
+void network_report(void)
+{
+	/* CDC poll_out drops characters once its current 512-byte buffer fills.
+	 * Put the link first and let the delayed USB work run between groups.
+	 * Never wait on a terminal to open or on host flow control.
+	 */
+	connection_report();
+	k_msleep(8);
+	radio_report();
+	printk("End n\n");
 }
 
 static int status(char *out, size_t capacity)
@@ -184,12 +197,14 @@ static void worker(void *a, void *b, void *c)
 		NET_EVENT_WIFI_SCAN_DONE | NET_EVENT_WIFI_CONNECT_RESULT |
 		NET_EVENT_WIFI_DISCONNECT_RESULT);
 	net_mgmt_add_event_callback(&callback);
+	radio_phase_set(RADIO_UP);
 	int rc = net_if_up(iface);
 	atomic_set(&up_result, rc == -EALREADY ? 0 : rc);
 	if (rc && rc != -EALREADY) {
 		printk("Interface up error %d\n", rc);
 		goto done;
 	}
+	radio_phase_set(RADIO_SCAN);
 	rc = net_mgmt(NET_REQUEST_WIFI_SCAN, iface, NULL, 0);
 	if (rc || k_sem_take(&scanned, K_SECONDS(12))) {
 		atomic_set(&scan_result, rc ? rc : -ETIMEDOUT);
@@ -201,12 +216,14 @@ static void worker(void *a, void *b, void *c)
 		.security = WIFI_SECURITY_TYPE_PSK, .channel = WIFI_CHANNEL_ANY,
 		.band = WIFI_FREQ_BAND_UNKNOWN, .mfp = WIFI_MFP_OPTIONAL, .timeout = 12,
 	};
+	radio_phase_set(RADIO_JOIN);
 	rc = net_mgmt(NET_REQUEST_WIFI_CONNECT, iface, &join, sizeof(join));
 	if (rc || k_sem_take(&joined, K_SECONDS(15))) {
 		atomic_set(&join_result, rc ? rc : -ETIMEDOUT);
 		goto done;
 	}
 	if (!(int)atomic_get(&wifi_up)) goto done;
+	radio_phase_set(RADIO_LINK);
 
 	/* WIFI_STA_AUTO_DHCPV4 starts DHCP. IPv6 works even without a DHCP lease. */
 	struct zsock_pollfd p[4];
@@ -230,6 +247,7 @@ static void worker(void *a, void *b, void *c)
 	for (int i = 0; i < 4; i++) if (p[i].fd >= 0) zsock_close(p[i].fd);
 	atomic_clear(&listeners);
 done:
+	radio_phase_set(RADIO_IDLE);
 	k_sem_give(&early);
 }
 
@@ -239,6 +257,7 @@ static struct k_thread thread;
 void network_start(void)
 {
 	if (!configured()) {
+		radio_phase_set(RADIO_IDLE);
 		printk("Offline - check arduino_secrets.h (SSID 1-32, WPA2 passphrase 8-63 bytes)\n");
 		return;
 	}

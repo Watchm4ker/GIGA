@@ -149,7 +149,8 @@ int main(void)
 	touch_rc = device_init(DEVICE(gt911));
 	camera_rc = start_camera();
 	storage_start();
-	printk("n network, i devices, b swap bytes, u probe, w write test, s save BMP\n");
+	printk("n network, i devices, h heartbeat on/off, b swap bytes, u probe, w write test, s save BMP\n");
+	bool heartbeat = false;
 	int64_t next_report = 0, next_draw = 0;
 	int old_touch = 0;
 	for (;;) {
@@ -158,6 +159,11 @@ int main(void)
 			switch (ch) {
 			case 'n': network_report(); break;
 			case 'i': report(); break;
+			case 'h':
+				heartbeat = !heartbeat;
+				next_report = k_uptime_get() + 5000;
+				printk("Heartbeat %s\n", heartbeat ? "on" : "off");
+				break;
 			case 'b': high_first = !high_first; report(); break;
 			case 'u': case 'w': case 's': storage_command(ch); break;
 			default: break;
@@ -181,7 +187,7 @@ int main(void)
 				rect(x - 12, y - 12, 25, 25, 0xf81f);
 			}
 		}
-		if (now >= next_report) {
+		if (heartbeat && now >= next_report) {
 			report();
 			next_report = now + 5000;
 		}

@@ -11,10 +11,13 @@
 #include <whd_resource_if.h>
 #include <whd_chip_constants.h>
 #include <bus_protocols/whd_bus_protocol_interface.h>
+#include <bus_protocols/whd_bus_sdio_protocol.h>
+#include <bus_protocols/whd_sdio.h>
 #include <bus_protocols/whd_chip_reg.h>
 #include <drivers/wifi/infineon/airoc_whd_hal_common.h>
 #include <subsys/sd/sd_init.h>
 #include "radio_nvram.h"
+#include "radio_packets.h"
 
 #define RADIO_NODE DT_NODELABEL(wifi)
 #define BUS_NODE DT_PARENT(RADIO_NODE)
@@ -38,9 +41,91 @@ static struct {
 	uint32_t clock;
 	uint32_t chip_id, width;
 } boot = {.stage = "pre-init", .function = -1};
-static atomic_t cmd5, cmd52, cmd53, errors, last_error, last_bad_cmd;
-static atomic_t fault_info, fault_ms, first_r5;
-static atomic_t fifo_fault;
+static atomic_t cmd5, cmd52, cmd53, fifo_fault, phase;
+static const char *const phase_name[RADIO_PHASE_COUNT] = {
+	"boot", "up", "scan", "join", "link", "idle"
+};
+
+void radio_phase_set(enum radio_phase next)
+{
+	atomic_set(&phase, next);
+}
+
+/* Only keep control metadata, never the data byte in a CMD52 argument
+ * or the low response byte. Capture the command preceding the first R5
+ * as well, since a card may report a problem with an earlier transfer.
+ */
+struct transfer {
+	const char *kind;
+	uint32_t bytes;
+	uint8_t opcode, function;
+	bool write;
+};
+struct failure {
+	struct transfer op;
+	uint32_t flags, ms;
+	int rc;
+	enum radio_phase phase;
+};
+struct error_log {
+	uint32_t count, by_phase[RADIO_PHASE_COUNT], direct, extended, r5, aborts;
+	struct transfer preceding;
+	struct failure first_r5, last, last53;
+};
+static struct error_log failures;
+static struct k_spinlock failure_lock;
+
+static struct transfer describe(const struct sdhc_command *cmd, const struct sdhc_data *data)
+{
+	struct transfer op = {.opcode = cmd->opcode, .kind = "probe"};
+	if (cmd->opcode != SDIO_RW_DIRECT && cmd->opcode != SDIO_RW_EXTENDED) return op;
+	op.function = (cmd->arg >> SDIO_CMD_ARG_FUNC_NUM_SHIFT) & 7u;
+	op.write = (cmd->arg & BIT(SDIO_CMD_ARG_RW_SHIFT)) != 0;
+	uint32_t reg = (cmd->arg >> SDIO_CMD_ARG_REG_ADDR_SHIFT) & SDIO_CMD_ARG_REG_ADDR_MASK;
+	if (cmd->opcode == SDIO_RW_EXTENDED) {
+		op.bytes = data ? data->block_size * data->blocks : 0;
+		op.kind = (cmd->arg & BIT(SDIO_EXTEND_CMD_ARG_BLK_SHIFT)) ? "block" : "byte";
+		if (op.function == WLAN_FUNCTION && reg) op.kind = "f2-offset";
+	} else {
+		op.bytes = 1;
+		op.kind = "register";
+		if (op.function == BUS_FUNCTION && reg == SDIOD_CCCR_IOABORT) op.kind = "abort";
+		if (op.function == BACKPLANE_FUNCTION) {
+			if (reg == SDIO_FRAME_CONTROL) op.kind = "frame";
+			if (reg == SDIO_CHIP_CLOCK_CSR) op.kind = "clock";
+			if (reg == SDIO_SLEEP_CSR) op.kind = "sleep";
+		}
+	}
+	return op;
+}
+
+static void record_request(struct transfer op, enum radio_phase at, uint32_t flags,
+			   int rc, uint32_t start)
+{
+	/* Requests for the same card run under the SD stack's lock. */
+	static struct transfer previous;
+	if (rc && !(op.opcode == SD_SEND_IF_COND && rc == -ETIMEDOUT)) {
+		struct failure f = {op, flags, k_uptime_get_32() - start, rc, at};
+		k_spinlock_key_t key = k_spin_lock(&failure_lock);
+		if (flags && !failures.first_r5.flags) {
+			failures.first_r5 = f;
+			failures.preceding = previous;
+		}
+		if (flags) ++failures.r5;
+		if (op.opcode == SDIO_RW_EXTENDED) {
+			++failures.extended;
+			failures.last53 = f;
+		} else if (op.opcode == SDIO_RW_DIRECT) {
+			++failures.direct;
+			if (op.write && !strcmp(op.kind, "abort")) ++failures.aborts;
+		}
+		++failures.count;
+		++failures.by_phase[at];
+		failures.last = f;
+		k_spin_unlock(&failure_lock, key);
+	}
+	previous = op;
+}
 
 /* SDMMC1 requests are serialized by the SD stack. Count actual 32-bit reads
  * from the controller, including the final word of a short transfer. The
@@ -73,23 +158,19 @@ int giga_sdhc_request(const struct device *host, struct sdhc_command *cmd, struc
 	if (host != bus) return sdhc_request(host, cmd, data);
 	/* Zephyr 4.5.1 sends combined native/SPI types. STM32 checks R5 flags
 	 * using an exact type match. Select native R5 for the GIGA SDIO host
-	 * so a rejected CMD53 can fail before waiting for DMA completion.
+	 * so a rejected CMD53 fails before waiting for data.
 	 */
 	uint32_t type = cmd->response_type;
 	bool r5 = (cmd->opcode == SDIO_RW_DIRECT || cmd->opcode == SDIO_RW_EXTENDED) &&
 		  (type & SDHC_NATIVE_RESPONSE_MASK) == SD_RSP_TYPE_R5;
 	if (r5) cmd->response_type = SD_RSP_TYPE_R5;
+	enum radio_phase at = atomic_get(&phase);
 	uint32_t start = k_uptime_get_32();
 	uint32_t before = fifo_words;
 	int rc = sdhc_request(host, cmd, data);
 	cmd->response_type = type;
-	if (r5) {
-		uint32_t flags = cmd->response[0] & SDMMC_SDIO_R5_ERRORBITS;
-		if (flags) {
-			atomic_cas(&first_r5, 0, (cmd->opcode << 16) | flags);
-			if (!rc) rc = -EIO;
-		}
-	}
+	uint32_t flags = r5 ? cmd->response[0] & SDMMC_SDIO_R5_ERRORBITS : 0;
+	if (flags && !rc) rc = -EIO;
 	if (!rc && cmd->opcode == SDIO_RW_EXTENDED && data &&
 	    !(cmd->arg & BIT(SDIO_CMD_ARG_RW_SHIFT))) {
 		uint32_t expected = DIV_ROUND_UP(data->blocks * data->block_size, 4u);
@@ -110,18 +191,7 @@ int giga_sdhc_request(const struct device *host, struct sdhc_command *cmd, struc
 	case SDIO_RW_EXTENDED: atomic_inc(&cmd53); break;
 	default: break;
 	}
-	/* The radio is allowed to time out on the legacy CMD8 probe. */
-	if (rc && !(cmd->opcode == SD_SEND_IF_COND && rc == -ETIMEDOUT)) {
-		if (cmd->opcode == SDIO_RW_EXTENDED && data) {
-			/* Keep direction, function, transfer mode and size only. */
-			uint32_t bytes = data->blocks * data->block_size;
-			atomic_set(&fault_info, (cmd->arg & 0xf8000000u) | (bytes & 0x07ffffffu));
-			atomic_set(&fault_ms, k_uptime_get_32() - start);
-		}
-		atomic_set(&last_bad_cmd, cmd->opcode);
-		atomic_set(&last_error, rc);
-		atomic_inc(&errors);
-	}
+	record_request(describe(cmd, data), at, flags, rc, start);
 	return rc;
 }
 
@@ -136,6 +206,52 @@ extern __typeof__(whd_bus_sdio_attach) __real_whd_bus_sdio_attach;
 extern __typeof__(whd_wifi_on) __real_whd_wifi_on;
 extern __typeof__(whd_get_resource_block) __real_whd_get_resource_block;
 extern __typeof__(whd_bus_transfer_backplane_bytes) __real_whd_bus_transfer_backplane_bytes;
+extern __typeof__(whd_wifi_scan) __real_whd_wifi_scan;
+extern __typeof__(whd_wifi_join) __real_whd_wifi_join;
+extern __typeof__(whd_bus_read_frame) __real_whd_bus_read_frame;
+
+/* AIROC maps several distinct failures to -EAGAIN. Retain the WHD
+ * result before that conversion. The scan call only starts a scan.
+ */
+struct whd_call {
+	atomic_t started, done, result;
+};
+static struct whd_call scan_call, join_call;
+static atomic_t rx_ok, rx_tag, rx_fail, rx_other;
+
+static whd_result_t completed(struct whd_call *call, whd_result_t result)
+{
+	atomic_set(&call->result, result);
+	atomic_set(&call->done, 1);
+	return result;
+}
+
+whd_result_t __wrap_whd_wifi_scan(whd_interface_t iface, whd_scan_type_t type,
+		whd_bss_type_t bss, const whd_ssid_t *ssid, const whd_mac_t *mac,
+		const uint16_t *channels, const whd_scan_extended_params_t *params,
+		whd_scan_result_callback_t cb, whd_scan_result_t *results, void *user)
+{
+	atomic_set(&scan_call.started, 1);
+	return completed(&scan_call, __real_whd_wifi_scan(iface, type, bss, ssid, mac, channels,
+							 params, cb, results, user));
+}
+
+whd_result_t __wrap_whd_wifi_join(whd_interface_t iface, const whd_ssid_t *ssid,
+		whd_security_t auth, const uint8_t *key, uint8_t len)
+{
+	atomic_set(&join_call.started, 1);
+	return completed(&join_call, __real_whd_wifi_join(iface, ssid, auth, key, len));
+}
+
+whd_result_t __wrap_whd_bus_read_frame(whd_driver_t driver, whd_buffer_t *buf)
+{
+	whd_result_t rc = __real_whd_bus_read_frame(driver, buf);
+	if (!rc) atomic_inc(&rx_ok);
+	else if (rc == WHD_HWTAG_MISMATCH) atomic_inc(&rx_tag);
+	else if (rc == WHD_SDIO_RX_FAIL) atomic_inc(&rx_fail);
+	else atomic_inc(&rx_other);
+	return rc;
+}
 
 uint32_t __wrap_whd_get_resource_block(whd_driver_t driver, whd_resource_type_t type,
 				       uint32_t index, const uint8_t **data, uint32_t *size)
@@ -322,37 +438,80 @@ static void report_words(const char *name, const struct radio_word_progress *p)
 	}
 }
 
+static void report_call(const char *name, struct whd_call *call)
+{
+	if (atomic_get(&call->done))
+		printk(" %s=0x%08x", name, (uint32_t)atomic_get(&call->result));
+	else
+		printk(" %s=%s", name, atomic_get(&call->started) ? "pending" : "not-started");
+}
+
+static void report_fault(const char *label, const struct failure *f)
+{
+	printk("%s CMD%u %s F%u %s bytes=%u phase=%s flags=0x%04x rc=%d ms=%u\n",
+	       label, f->op.opcode, f->op.write ? "write" : "read", f->op.function,
+	       f->op.kind, f->op.bytes, phase_name[f->phase], f->flags, f->rc, f->ms);
+}
+
+static void report_bus(void)
+{
+	k_spinlock_key_t key = k_spin_lock(&failure_lock);
+	struct error_log log = failures;
+	k_spin_unlock(&failure_lock, key);
+	printk("SDIO target=%u Hz gap=%u us CMD5=%u CMD52=%u CMD53=%u errors=%u\n",
+	       boot.clock, SETTLE_US, (unsigned)atomic_get(&cmd5), (unsigned)atomic_get(&cmd52),
+	       (unsigned)atomic_get(&cmd53), log.count);
+	printk("F2 padded rx=%u tx=%u errors=%u | WHD reads ok=%u tag=%u failed=%u other=%u\n",
+	       (unsigned)atomic_get(&padded_rx), (unsigned)atomic_get(&padded_tx),
+	       (unsigned)atomic_get(&padded_errors), (unsigned)atomic_get(&rx_ok),
+	       (unsigned)atomic_get(&rx_tag), (unsigned)atomic_get(&rx_fail),
+	       (unsigned)atomic_get(&rx_other));
+	if (!log.count) return;
+	printk("Failures CMD52=%u (abort=%u) CMD53=%u R5=%u\n",
+	       log.direct, log.aborts, log.extended, log.r5);
+	k_msleep(8);
+	printk("Errors by phase");
+	for (unsigned i = 0; i < RADIO_PHASE_COUNT; ++i)
+		printk(" %s=%u", phase_name[i], log.by_phase[i]);
+	printk("\n");
+	if (log.first_r5.flags) {
+		const struct transfer *prev = &log.preceding;
+		if (prev->kind)
+			printk("Before R5 CMD%u %s F%u %s bytes=%u\n", prev->opcode,
+			       prev->write ? "write" : "read", prev->function, prev->kind, prev->bytes);
+		report_fault("First R5", &log.first_r5);
+	}
+	k_msleep(8);
+	if (log.extended && log.last.op.opcode != SDIO_RW_EXTENDED)
+		report_fault("Last extended", &log.last53);
+	report_fault("Last error", &log.last);
+}
+
 void radio_report(void)
 {
 	struct net_if *iface = net_if_lookup_by_dev(radio);
-	printk("GIGA radio v6 SDMMC1=%d AIROC=%d iface=%d wifi=%d\n",
+	printk("GIGA radio v7 SDMMC1=%d AIROC=%d iface=%d wifi=%d phase=%s\n",
 	       init_result(bus), init_result(radio), iface ? net_if_get_by_iface(iface) : 0,
-	       radio_iface() != NULL);
+	       radio_iface() != NULL, phase_name[atomic_get(&phase)]);
+	printk("WHD");
+	report_call("scan-start", &scan_call);
+	report_call("join", &join_call);
+	printk("\n");
 	printk("Startup stage=%s function=%d rc=%d WHD=0x%08x\n",
 	       boot.stage, boot.function, boot.result, boot.whd);
 	printk("SDMMC1 polling width=%u chip-id=%u fifo-words=%u\n",
 	       boot.width, boot.chip_id, fifo_words);
 	uint32_t fault = atomic_get(&fifo_fault);
 	if (fault) printk("FIFO word count expected=%u got=%u\n", fault >> 16, fault & 0xffffu);
+	k_msleep(8);
+	report_bus();
+	k_msleep(8);
 	printk("WHD confirmed bytes firmware=%u nvram=%u firmware-max-chunk=512\n",
 	       download.firmware, download.nvram.written);
 	report_words("FW tail", &download.tail);
+	if (download.tail.mismatches) k_msleep(8);
 	printk("FW blocks phase=%s verified=%u/%u\n",
 	       download.bulk_phase ? download.bulk_phase : "not-started",
 	       download.checked, (unsigned)FW_BULK_SIZE);
 	report_words("NVRAM", &download.nvram);
-	printk("SDIO target=%u Hz gap=%u us CMD5=%d CMD52=%d CMD53=%d errors=%d last=CMD%d/%d\n",
-	       boot.clock, SETTLE_US, (int)atomic_get(&cmd5), (int)atomic_get(&cmd52),
-	       (int)atomic_get(&cmd53), (int)atomic_get(&errors),
-	       (int)atomic_get(&last_bad_cmd), (int)atomic_get(&last_error));
-	uint32_t r5 = atomic_get(&first_r5);
-	if (r5) printk("First R5 error CMD%u flags=0x%04x\n", r5 >> 16, r5 & 0xffffu);
-	uint32_t info = atomic_get(&fault_info);
-	if (info) {
-		printk("CMD53 failure %s function=%u %s bytes=%u elapsed=%u ms\n",
-		       info & BIT(SDIO_CMD_ARG_RW_SHIFT) ? "write" : "read",
-		       (info >> SDIO_CMD_ARG_FUNC_NUM_SHIFT) & 7u,
-		       info & BIT(SDIO_EXTEND_CMD_ARG_BLK_SHIFT) ? "block" : "byte",
-		       info & 0x07ffffffu, (unsigned)atomic_get(&fault_ms));
-	}
 }

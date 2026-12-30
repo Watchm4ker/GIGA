@@ -66,6 +66,15 @@ class Guard(unittest.TestCase):
 
 class RadioTransport(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cc"), "Requires a native C compiler")
+    def test_wlan_block_transfers(self):
+        with TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "test_packets.exe"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I",
+                            board.APP / "src", board.APP / "tests/radio_packets.c", "-o", exe],
+                           check=True)
+            subprocess.run([exe], check=True)
+
+    @unittest.skipUnless(shutil.which("cc"), "Requires a native C compiler")
     def test_firmware_tail_and_nvram(self):
         with TemporaryDirectory() as tmp:
             exe = Path(tmp) / "test_nvram.exe"
@@ -82,6 +91,7 @@ class Radio(unittest.TestCase):
         self.addCleanup(sys.path.pop, 0)
         from devicetree import dtlib
         nodes = dtlib.DT(str(board.OUT / "zephyr.dts")).label2node
+        self.assertEqual(nodes["board_cdc_acm_uart"].props["tx-fifo-size"].to_num(), 2048)
         bus = nodes["sdmmc1"]
         self.assertIs(nodes["wifi"].parent, bus)
         self.assertEqual(nodes["wifi"].props["status"].to_string(), "okay")
@@ -104,6 +114,8 @@ class Radio(unittest.TestCase):
                          "__wrap_whd_get_resource_block", "__wrap_whd_bus_transfer_backplane_bytes",
                          "whd_bus_set_backplane_window", "whd_bus_write_backplane_value",
                          "whd_bus_read_backplane_value", "whd_bus_sdio_cmd53",
+                         "__wrap_whd_bus_sdio_cmd53", "__wrap_whd_bus_read_frame",
+                         "__wrap_whd_wifi_scan", "__wrap_whd_wifi_join",
                          "whd_chip_get_chip_id", "__wrap_SDMMC_ReadFIFO", "fifo_words"):
                 self.assertTrue(symbols.get_symbol_by_name(name), name)
             self.assertEqual(symbols.get_symbol_by_name("wifi_firmware_image_size")[0]["st_value"],
@@ -111,6 +123,8 @@ class Radio(unittest.TestCase):
             size = symbols.get_symbol_by_name("wifi_nvram_image_size")[0]["st_value"]
             start = symbols.get_symbol_by_name("wifi_nvram_image_data")[0]["st_value"] - board.START
         image = (board.OUT / "zephyr.bin").read_bytes()
+        for label in (b"GIGA radio v7", b"End n", b"Heartbeat %s", b"Errors by phase"):
+            self.assertTrue(label in image, label)
         nvram = (board.ROOT / "modules/hal/infineon/whd-expansion/WHD/COMPONENT_WIFI5/resources"
                  / "nvram/COMPONENT_4343W/COMPONENT_MURATA-1DX/cyw94343cy8cmod.txt")
         self.assertEqual(size, 634)
