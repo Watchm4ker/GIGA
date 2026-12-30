@@ -34,14 +34,18 @@ static bool configured(void)
 	return sizeof(ssid) > 1 && sizeof(ssid) <= 33 && sizeof(pass) >= 9 && sizeof(pass) <= 64;
 }
 
+bool network_matches_ssid(const uint8_t *name, size_t length)
+{
+	return configured() && name && length == sizeof(ssid) - 1 && !memcmp(name, ssid, length);
+}
+
 static void event(struct net_mgmt_event_callback *cb, uint64_t id, struct net_if *iface)
 {
 	if (iface != radio_iface()) return;
 	if (id == NET_EVENT_WIFI_SCAN_RESULT) {
 		const struct wifi_scan_result *r = cb->info;
 		atomic_inc(&seen);
-		if (r && r->ssid_length == sizeof(ssid) - 1 &&
-		    !memcmp(r->ssid, ssid, r->ssid_length)) atomic_inc(&matches);
+		if (r && network_matches_ssid(r->ssid, r->ssid_length)) atomic_inc(&matches);
 	} else if (id == NET_EVENT_WIFI_SCAN_DONE) {
 		const struct wifi_status *s = cb->info;
 		atomic_set(&scan_result, s ? s->status : 0);
@@ -209,7 +213,9 @@ static void worker(void *a, void *b, void *c)
 	if (rc || k_sem_take(&scanned, K_SECONDS(12))) {
 		atomic_set(&scan_result, rc ? rc : -ETIMEDOUT);
 	}
-	/* Join by SSID. Multiple mesh nodes with the same name are expected. */
+	/* Keep AIROC in charge of the link and DHCP. Its WHD join call can use
+	 * the strongest eligible node from this boot's completed scan.
+	 */
 	struct wifi_connect_req_params join = {
 		.ssid = ssid, .ssid_length = sizeof(ssid) - 1,
 		.psk = pass, .psk_length = sizeof(pass) - 1,

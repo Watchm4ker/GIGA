@@ -4,7 +4,7 @@ Start here for a new **native Windows x64** workspace. The application runs on t
 
 The first milestone is a moving cyan bar and a reply to the serial command `i`. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
 
-**Bench status** — USB-A v3 passed file and camera BMP readback on GPT exFAT. Radio v6 verified all firmware and NVRAM bytes and initialized the radio with SDMMC1 polling. The link indicator remained amber and USB-C cut off the report at byte 512. V7 changes the WLAN packet transfers and reports association first. See the [validation notes](VALIDATION.md) for the bench results and open checks.
+**Bench status** — USB-A v3 passed file and camera BMP readback on GPT exFAT. Radio v7 verified the firmware and NVRAM, reported zero SDIO errors and saw four matching scan results. The join failed. V8 selects a node from the scan and records join events for the next [bench check](#v8-wi-fi-join). See the [validation notes](VALIDATION.md) for the hardware results so far.
 
 ## 1. Install the Windows tools
 
@@ -130,7 +130,7 @@ If dfu-util reports a failure **after** `Submitting leave request`, the board ma
 
 ## 6. Run the bench checks
 
-Wi-Fi scans before joining by SSID. Multiple mesh BSSIDs are expected. The application gives the network worker up to 12 seconds before starting the panel, touch, camera and USB-A host. The screen can remain blank during this interval. Startup messages can precede the serial monitor. The five-second heartbeat is off by default. After the preview starts, type `i` for one status line or `n` for the network report. No Enter key is required.
+Wi-Fi scans before joining. V8 selects the strongest eligible mesh node for this boot. The application gives the network worker up to 12 seconds before starting the panel, touch, camera and USB-A host. The screen can remain blank during this interval. Startup messages can precede the serial monitor. The five-second heartbeat is off by default. After the preview starts, type `i` for one status line or `n` for the network report. No Enter key is required.
 
 | Check | Expected result |
 | --- | --- |
@@ -181,11 +181,11 @@ git -C .\GIGA pull --ff-only
 
 Check the `GIGA 1DX NVRAM` build line for `embedded=634 bytes`. With Windows line endings you may see `input=674`. The build removes the extra carriage returns from a private build copy. No Git settings or west module files need changing.
 
-After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Leave USB-A empty for this radio check. Once the preview starts, type `n`. Save through `End n` and repeat after 10 seconds without resetting. Compare the two error totals. Startup diagnostics work even on an offline build. If the v7 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
+After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Leave USB-A empty for this radio check. Once the preview starts, type `n` and save the report through `End n`. If the join is pending, wait 10 seconds and send `n` again. A reset starts a new scan. Startup diagnostics work even on an offline build. If the v8 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
 
 | Report | What to check |
 | --- | --- |
-| `GIGA radio v7` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
+| `GIGA radio v8` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
 | `Startup` | Last recorded stage of power-up, card detection, function setup, block size or Wi-Fi Host Driver (WHD) startup. If `AIROC=-11`, use `stage`, `function`, `rc` and the hexadecimal `WHD` result to narrow down the failure. `function=-1` means no specific SDIO function applies. |
 | `SDMMC1 polling` | Check the negotiated bus width (normally 4), WHD chip ID (expected 43430 on a 1DX) and number of 32-bit FIFO reads. A chip ID of zero can mean startup stopped before the firmware request. |
 | `FIFO word count` | Appears if the driver returned success but read a different number of words than requested. The application stops that transfer with an I/O error. |
@@ -194,6 +194,8 @@ After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader)
 | `FW blocks` | Expect `phase=done verified=421376/421376`. This checks 823 complete 512-byte blocks against the embedded image. On a mismatch, the verified count is the first differing offset. On a read error it is the start of the failed block. |
 | `NVRAM CMD53/4` | Expect `phase=done verified=634/634 rc=0x00000000`. If all three checks pass with `wifi=0`, the next step is to trace the rest of WHD startup. |
 | `WHD scan-start` and `join` | These are the original Infineon return codes. Scan start success (`0x00000000`) means the request was accepted. Check `Wi-Fi scan` for completion. If Zephyr reports `join=-11`, capture the WHD join code, `pending` or `not-started`. |
+| `Join mode` | `specific` uses the selected BSSID and channel. `ssid` uses the standard join. `candidates` counts eligible scan records. Channel, RSSI in dBm and advertised WHD security flags describe the strongest candidate. `ms` measures the join call, including any driver timeout. |
+| `Join #` | The last 12 events appear in time order. Each line includes milliseconds from the start of the join, the event, WHD status and reason, and the driver's join flags after processing the event. |
 | `F2 padded` | Counts WLAN reads and writes that needed a final partial block. `errors` counts failed padded calls. `WHD reads` separates successful reads (including credit updates), empty or invalid headers (`tag`), SDIO receive failures and other WHD failures. |
 | `Failures` and `Errors by phase` | Totals since boot. `abort` is a subset of failed CMD52 requests. `R5` overlaps the command counts. Each failed request belongs to the active phase when issued. `boot` includes WHD startup and `idle` includes a stopped worker or offline run. |
 | `Before R5` and `First R5` | Previous command and first flagged response. `0x0800` is a general SDIO error. F0 is bus control, F1 is backplane access and F2 carries WLAN packets. A four-byte F2 read can be a frame header. A failed F0 abort can follow a failed read. |
@@ -203,13 +205,26 @@ After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader)
 
 Capture the **whole** `n` report. `not-started` means that stage was never reached. `range` rejects an invalid transfer before any write. `write` and `read` identify the failed operation. `mismatch` means data differed and `padding` means only the alignment bytes differed. For the two `CMD53/4` tests, `verified` counts matching payload bytes, `first-bad` starts at zero within the region and `mismatches` includes padding. On a mismatch, `match-last-write` counts words equal to the final padded write and `zero` counts all-zero words. No radio payload is logged.
 
+### V8 Wi-Fi join
+
+On v7, `scan=0 seen=13 matches=4` confirmed discovery. The [Zephyr AIROC driver](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/wifi/infineon/airoc_wifi.c#L989-L1008) reports `-11` for any failed WHD join. The [WHD status check](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/src/whd_wifi_api.c#L1886-L1965) returns `0x02000401` (`WHD_INVALID_JOIN_STATUS`) for several combinations of flags. That code alone cannot distinguish a bad passphrase from a link loss or a missing event. Keep the same credentials and mesh settings for this test.
+
+The [v8 join code](src/radio_join.h) selects the highest RSSI among matching 2.4 GHz infrastructure records advertising WPA2-Personal with AES. It passes that BSSID and channel to WHD for one attempt. No BSSID is saved across boots. With an incomplete scan or no eligible record it uses the original SSID-based join. Both paths request WPA2-AES. Neither path retries automatically. The report omits credentials, SSIDs, BSSIDs and event payloads.
+
+Read the `Join #` lines together. The order and availability of events depend on the radio firmware.
+
+- `AUTH` and `ASSOC` describe the initial 802.11 exchange. `PRUNE` means the firmware discarded a candidate. Keep the status and reason numbers.
+- `LINK_UP` can precede completion of WPA2. Look for `KEYED`. A subsequent `DEAUTH`, `DISASSOC` or `LINK_DOWN` helps locate a lost link.
+- `WAIT_M1`, `WAIT_M3` or `WAIT_G1` with `reason=527` means the supplicant timed out waiting for that key message. WHD adds 256 to supplicant status and 512 to its reason. A timeout alone does not identify the cause.
+- For this driver, `mask=0x01e` combines authentication, link, completed key exchange and successful SSID selection. Confirm `WHD ... join=0x00000000` and `join=0 link=1` before troubleshooting DHCP, IPv6 or listeners. The trace never overrides the driver's result.
+
 ### V7 console and WLAN transfers
 
 The v6 report reached exactly 512 bytes including CRLF and the first `C` of `CMD53 failure`. The [CDC ACM console](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/subsys/usb/device_next/class/usbd_cdc_acm.c#L1141-L1171) can discard output once the current transmit buffer fills. The next buffer is assigned by delayed USB work. V7 prints connection status first, allows 8 ms for USB work between groups and provisions four buffers. Flow control stays off so an unplugged PC cannot stall the application. If `End n` is missing, wait and send `n` again.
 
 The [WHD reference implementation](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/src/bus_protocols/whd_bus_sdio_protocol.c#L1132-L1162) rounds block counts up. The [Zephyr AIROC adapter](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/wifi/infineon/airoc_whd_hal_sdio.c#L170-L196) passes the exact length to the [SDIO helper](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/subsys/sd/sdio.c#L174-L233). With multiple blocks supported, a 100-byte request can become 64 bytes at offset zero followed by 36 at offset 64.
 
-For WLAN function 2 block requests with a partial last block, [the v7 adapter](src/radio_packets.h) uses one aligned scratch buffer. It writes zero padding or copies back just the requested bytes after a successful read. It preserves the packet length in the frame, leaves F0, F1 and byte mode alone, and returns failures without retry. This tests one possible cause of the v6 errors. A successful link and clean SDIO reports still need confirmation on hardware.
+For WLAN function 2 block requests with a partial last block, [the v7 adapter](src/radio_packets.h) uses one aligned scratch buffer. It writes zero padding or copies back just the requested bytes after a successful read. It preserves the packet length in the frame, leaves F0, F1 and byte mode alone, and returns failures without retry. Both v7 reports showed zero SDIO errors. Association still failed.
 
 ### Why v6 uses polling
 

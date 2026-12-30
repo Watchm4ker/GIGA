@@ -66,6 +66,15 @@ class Guard(unittest.TestCase):
 
 class RadioTransport(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cc"), "Requires a native C compiler")
+    def test_wlan_join(self):
+        with TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "test_join.exe"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I",
+                            board.APP / "src", board.APP / "tests/radio_join.c", "-o", exe],
+                           check=True)
+            subprocess.run([exe], check=True)
+
+    @unittest.skipUnless(shutil.which("cc"), "Requires a native C compiler")
     def test_wlan_block_transfers(self):
         with TemporaryDirectory() as tmp:
             exe = Path(tmp) / "test_packets.exe"
@@ -116,6 +125,8 @@ class Radio(unittest.TestCase):
                          "whd_bus_read_backplane_value", "whd_bus_sdio_cmd53",
                          "__wrap_whd_bus_sdio_cmd53", "__wrap_whd_bus_read_frame",
                          "__wrap_whd_wifi_scan", "__wrap_whd_wifi_join",
+                         "whd_wifi_join_specific", "__wrap_whd_management_set_event_handler",
+                         "join_events", "observe_ap_scan", "observe_join",
                          "whd_chip_get_chip_id", "__wrap_SDMMC_ReadFIFO", "fifo_words"):
                 self.assertTrue(symbols.get_symbol_by_name(name), name)
             self.assertEqual(symbols.get_symbol_by_name("wifi_firmware_image_size")[0]["st_value"],
@@ -123,7 +134,8 @@ class Radio(unittest.TestCase):
             size = symbols.get_symbol_by_name("wifi_nvram_image_size")[0]["st_value"]
             start = symbols.get_symbol_by_name("wifi_nvram_image_data")[0]["st_value"] - board.START
         image = (board.OUT / "zephyr.bin").read_bytes()
-        for label in (b"GIGA radio v7", b"End n", b"Heartbeat %s", b"Errors by phase"):
+        for label in (b"GIGA radio v8", b"End n", b"Heartbeat %s", b"Errors by phase",
+                      b"Join mode=", b"Join #"):
             self.assertTrue(label in image, label)
         nvram = (board.ROOT / "modules/hal/infineon/whd-expansion/WHD/COMPONENT_WIFI5/resources"
                  / "nvram/COMPONENT_4343W/COMPONENT_MURATA-1DX/cyw94343cy8cmod.txt")

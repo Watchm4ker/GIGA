@@ -8,6 +8,8 @@
 #include <zephyr/sd/sdio.h>
 #include <zephyr/sys/printk.h>
 #include <whd_wifi_api.h>
+#include <whd_int.h>
+#include <whd_events_int.h>
 #include <whd_resource_if.h>
 #include <whd_chip_constants.h>
 #include <bus_protocols/whd_bus_protocol_interface.h>
@@ -18,6 +20,7 @@
 #include <subsys/sd/sd_init.h>
 #include "radio_nvram.h"
 #include "radio_packets.h"
+#include "radio_join.h"
 
 #define RADIO_NODE DT_NODELABEL(wifi)
 #define BUS_NODE DT_PARENT(RADIO_NODE)
@@ -232,6 +235,10 @@ whd_result_t __wrap_whd_wifi_scan(whd_interface_t iface, whd_scan_type_t type,
 		whd_scan_result_callback_t cb, whd_scan_result_t *results, void *user)
 {
 	atomic_set(&scan_call.started, 1);
+	if (cb) {
+		start_ap_scan(cb);
+		cb = observe_ap_scan;
+	}
 	return completed(&scan_call, __real_whd_wifi_scan(iface, type, bss, ssid, mac, channels,
 							 params, cb, results, user));
 }
@@ -240,7 +247,12 @@ whd_result_t __wrap_whd_wifi_join(whd_interface_t iface, const whd_ssid_t *ssid,
 		whd_security_t auth, const uint8_t *key, uint8_t len)
 {
 	atomic_set(&join_call.started, 1);
-	return completed(&join_call, __real_whd_wifi_join(iface, ssid, auth, key, len));
+	whd_scan_result_t ap = {0};
+	bool directed = begin_join(&ap, ssid, auth);
+	whd_result_t rc = directed ? whd_wifi_join_specific(iface, &ap, key, len) :
+				     __real_whd_wifi_join(iface, ssid, auth, key, len);
+	end_join();
+	return completed(&join_call, rc);
 }
 
 whd_result_t __wrap_whd_bus_read_frame(whd_driver_t driver, whd_buffer_t *buf)
@@ -490,7 +502,7 @@ static void report_bus(void)
 void radio_report(void)
 {
 	struct net_if *iface = net_if_lookup_by_dev(radio);
-	printk("GIGA radio v7 SDMMC1=%d AIROC=%d iface=%d wifi=%d phase=%s\n",
+	printk("GIGA radio v8 SDMMC1=%d AIROC=%d iface=%d wifi=%d phase=%s\n",
 	       init_result(bus), init_result(radio), iface ? net_if_get_by_iface(iface) : 0,
 	       radio_iface() != NULL, phase_name[atomic_get(&phase)]);
 	printk("WHD");
@@ -504,6 +516,7 @@ void radio_report(void)
 	uint32_t fault = atomic_get(&fifo_fault);
 	if (fault) printk("FIFO word count expected=%u got=%u\n", fault >> 16, fault & 0xffffu);
 	k_msleep(8);
+	report_join();
 	report_bus();
 	k_msleep(8);
 	printk("WHD confirmed bytes firmware=%u nvram=%u firmware-max-chunk=512\n",
