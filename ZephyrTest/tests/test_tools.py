@@ -126,6 +126,21 @@ class Radio(unittest.TestCase):
                          "counter_stm32_start", "sys_clock_isr"):
                 self.assertTrue(symbols.get_symbol_by_name(name), name)
 
+    def test_camera_interrupt(self):
+        from elftools.elf.elffile import ELFFile
+        sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
+        self.addCleanup(sys.path.pop, 0)
+        from devicetree import dtlib
+        dcmi = dtlib.DT(str(board.OUT / "zephyr.dts")).label2node["dcmi"]
+        self.assertEqual(dcmi.props["interrupts"].to_nums(), [78, 4])
+        config = (board.OUT / ".config").read_text().splitlines()
+        self.assertIn("CONFIG_CORTEX_M_SYSTICK_INTERRUPT_PRIORITY=0", config)
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            symbols = ELFFile(f).get_section_by_name(".symtab")
+            for call in ("HAL_DCMI_Suspend", "HAL_DCMI_Resume"):
+                for name in (call, "__wrap_" + call):
+                    self.assertTrue(symbols.get_symbol_by_name(name), name)
+
     def test_network_services(self):
         from elftools.elf.elffile import ELFFile
         config = dict(line.split("=", 1) for line in (board.OUT / ".config").read_text().splitlines()
@@ -234,7 +249,7 @@ class USBHost(unittest.TestCase):
 class ClockCheck(unittest.TestCase):
     def sample(self, sec, requests=0, kernel=1, tim2=1, latency=0.002):
         report = dict(uptime_ms=int(sec * kernel * 1000), http=requests,
-                      tim2_us=int(sec * tim2 * 1e6) % 2**32, tim2_rc=0, frames=0)
+                      tim2_us=int(sec * tim2 * 1e6) % 2**32, tim2_rc=0, frames=int(sec * 7))
         return sec - latency / 2, report, sec + latency / 2
 
     def test_comparison(self):
@@ -258,10 +273,18 @@ class ClockCheck(unittest.TestCase):
                 probe.clock_interval("Stall", self.sample(10), self.sample(5000, 1))
 
     def test_old_image_and_timer_errors(self):
-        for data, error in (({}, "v8.2"), (dict(tim2_us=0, tim2_rc=-19), "unavailable"),
+        for data, error in (({}, "v8.3"), (dict(tim2_us=0, tim2_rc=-19), "unavailable"),
                             (dict(tim2_us=-1, tim2_rc=0), "Invalid TIM2")):
             with patch.object(probe, "http", return_value=data), self.assertRaisesRegex(ValueError, error):
                 probe.clock_sample("::1")
+
+    def test_stalled_preview(self):
+        with patch("builtins.print") as output:
+            first, last = self.sample(10), self.sample(20, 1)
+            self.assertIsNone(probe.clock_interval("Quiet", first, last))
+            self.assertIn("fps=7.00", output.call_args.args[0])
+            last[1]["frames"] = first[1]["frames"]
+            self.assertIn("no preview progress", probe.clock_interval("Loaded", first, last))
 
     def test_loaded_interval_still_runs_on_skew(self):
         samples = [self.sample(i, n, kernel=0.5) for n, i in enumerate((0, 10, 24))]

@@ -8,12 +8,12 @@ A separate Linux x86-64 workspace was initialized from this manifest using Pytho
 
 | Configuration | Flash of 786,432 | Internal RAM of 524,288 | SDRAM of 8,388,608 |
 | --- | ---: | ---: | ---: |
-| No secrets header | 731,728 | 234,805 | 1,382,400 |
-| Test SSID and dummy passphrase | 738,616 | 241,333 | 1,382,400 |
+| No secrets header | 732,296 | 234,869 | 1,382,400 |
+| Test SSID and dummy passphrase | 739,168 | 241,397 | 1,382,400 |
 
 Both images started at `0x08040000` and passed the vector and ELF-to-binary checks. A full build reported one unused local variable, `errors`, in upstream `drivers/sdhc/sdhc_stm32.c` with logging disabled. The Windows x64 dfu-util archive's hash, filename and extraction were checked on Linux. No board was flashed.
 
-All 40 host tests passed for each v8.2 build, including an extra offline build with CRLF line endings in the radio configuration. The two offline binaries were byte-identical. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+All 42 host tests passed for each v8.3 build, including an extra offline build with CRLF line endings in the radio configuration. The two offline binaries were byte-identical. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
 
 The radio tests check the generated device tree for the SDMMC1 radio and clock divisors, confirm that the startup hooks and timing adapter survived linking and compare the embedded CYW4343W firmware, 1DX NVRAM and regulatory data with their sources. These hooks depend on the pinned Zephyr SD stack and Infineon driver. Recheck them when updating the manifest.
 
@@ -123,13 +123,37 @@ The PC measured 50.748 s between the two outer HTTP samples and Zephyr uptime ad
 
 The build tests verify TIM2's parent, prescaler and clock tree, the unchanged SysTick and tickless settings, the TIM1 camera PWM and the linked DWT and timer routines. The PC probe tests cover rollover, reset, an unavailable timer, endpoint latency and different rates. A separate loopback run used real sockets and synthetic board clocks, with 20 HTTP/CoAP pairs and three timestamp requests in each run. The IPv6 run flagged the simulated 0.502 kernel rate in both periods. The IPv4 run accepted matching 1.0 rates. Both crossed the simulated TIM2 rollover.
 
-Zephyr 4.5.1 native simulation used the v8.2 service handlers with a fixed TIM2 sample in place of hardware and a loopback interface in place of Wi-Fi. Ten rounds on each IP family produced 20 HTTP and 20 CoAP responses containing the new fields. The mDNS query received a response and the service loop recorded zero poll errors. The physical clock measurement remains open.
+Zephyr 4.5.1 native simulation used the v8.2 service handlers with a fixed TIM2 sample in place of hardware and a loopback interface in place of Wi-Fi. Ten rounds on each IP family produced 20 HTTP and 20 CoAP responses containing the new fields. The mDNS query received a response and the service loop recorded zero poll errors.
+
+## Observed on the GIGA with v8.2
+
+Before the peripherals started, the Wi-Fi wait took 3,391 ms of kernel time and 3,390,495 µs on TIM2. The awake measurement recorded 4,800,452 DWT cycles and 4,800,286 kernel cycles over 10,001 µs on TIM2, consistent with 480 MHz. With the preview running, all 20 HTTP and 20 CoAP requests over IPv6 succeeded.
+
+| Interval | PC seconds | TIM2 seconds | Zephyr seconds | Frames | (TIM2 − Zephyr) per frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quiet | 10.153 ± 0.153 | 10.112 | 5.135 | 74 | 67.3 ms |
+| Loaded | 16.512 ± 0.075 | 16.473 | 8.180 | 119 | 69.7 ms |
+
+These last two values divide the total time deficit by delivered frames. The v8.2 image did not time the camera handler directly. Both SysTick and DCMI had configured priority 0. In continuous mode the Zephyr DCMI callback suspends capture and can copy 153,600 bytes before resuming it. SysTick cannot interrupt that work at equal priority.
+
+## Camera interrupt test with v8.3
+
+The linked M7 image sets IRQ 78 to priority 4 and keeps SysTick at 0. Disassembly confirmed that the frame callback calls both timing wrappers around the queue and copy operations. The host tests check the generated priorities, the linked HAL symbols and the probe's handling of a stalled preview.
+
+In a separate QEMU experiment on a Cortex-M7 (`mps2/an500`), Zephyr 4.5.1 ran tickless at 10,000 ticks per second with a periodic 1 ms kernel timer. A free-running 25 MHz peripheral timer timed 69 ms in thread context followed by a 69 ms software-triggered interrupt. Alternating the two priorities three times gave these results.
+
+| Preemption priorities (SysTick / test IRQ) | Reference interval | Zephyr uptime gain |
+| --- | ---: | ---: |
+| 1 / 1 | 138.029 ms | 69–70 ms |
+| 1 / 5 | 138.009 ms | 138 ms |
+
+A second run used the v8.3 timing wrappers with a simulated HAL delay and a 1 MHz reference that rolled over during each callback. Over a reference interval of 69,005 µs, Zephyr counted 178 µs at equal priority and 68,993 µs with preemption. An injected suspend error was returned and excluded from the averages. These experiments test timer accounting and instrumentation. The physical camera, bus contention and Wi-Fi were absent.
 
 ## Still to verify
 
 - Native Windows tool installation, VS Code task execution, WinUSB and DFU handoff to USB serial.
 - Panel orientation, touch alignment, camera colour fidelity and stable frame rate relative to an external clock.
-- Run the [clock comparison](README.md#8-compare-the-clocks) on the physical GIGA. Compare the early Wi-Fi interval with normal operation, then check sustained service and USB operation with the clock instrumentation present.
+- Run the [v8.3 clock comparison](README.md#8-compare-the-clocks) on the GIGA with live preview. Compare the callback measurements and both PC intervals, then recheck sustained service and USB operation.
 - Confirm the saved files on a PC after reconnecting the drive. The GIGA readback can include data still in the drive's cache. Other flash drives and native Zephyr FAT32 writes still need separate hardware checks.
 
 A working Arduino/Mbed configuration is documented in [the board notes](../AGENTS.md). Zephyr uses different drivers. Results for one runtime do not establish hardware compatibility for the other.

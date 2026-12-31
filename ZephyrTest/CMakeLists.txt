@@ -49,6 +49,6 @@ foreach(fn airoc_wifi_power_on sd_init sdio_card_init sdio_init_func sdio_set_bl
            whd_init whd_bus_sdio_attach whd_wifi_on whd_get_resource_block
            whd_bus_transfer_backplane_bytes whd_bus_sdio_cmd53 whd_bus_read_frame
            whd_wifi_scan whd_wifi_join whd_management_set_event_handler
-           SDMMC_ReadFIFO msch_xfer_cb)
+           SDMMC_ReadFIFO msch_xfer_cb HAL_DCMI_Suspend HAL_DCMI_Resume)
   target_link_options(app PUBLIC "-Wl,--wrap=${fn}")
 endforeach()

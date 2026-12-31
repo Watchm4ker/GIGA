@@ -125,7 +125,7 @@ def clock_sample(host):
     report = http(host)
     after = time.perf_counter()
     if "tim2_us" not in report or "tim2_rc" not in report:
-        raise ValueError("Missing TIM2 readings. Flash the v8.2 clock test and send t.")
+        raise ValueError("Missing TIM2 readings. Flash the v8.3 camera timing test and send t.")
     if type(report["tim2_rc"]) is not int or report["tim2_rc"] != 0:
         raise ValueError(f"TIM2 unavailable (rc={report['tim2_rc']}). Send t.")
     if type(report["tim2_us"]) is not int or not 0 <= report["tim2_us"] < 2**32:
@@ -148,9 +148,10 @@ def clock_interval(label, first, last):
     kernel = (b["uptime_ms"] - a["uptime_ms"]) / 1000
     # A 32-bit 1 MHz counter rolls over every 71.6 minutes.
     timer = ((b["tim2_us"] - a["tim2_us"]) % 2**32) / 1e6
+    frames = b["frames"] - a["frames"]
     print(f"{label} PC={pc:.3f}s +/-{uncertainty:.3f}s "
           f"kernel={kernel:.3f}s ({kernel/pc:.3f}x) TIM2={timer:.3f}s ({timer/pc:.3f}x) "
-          f"frames={b['frames'] - a['frames']}", flush=True)
+          f"frames={frames} fps={frames/pc:.2f}", flush=True)
     # Screen for large discrepancies. This is not oscillator calibration.
     if uncertainty > pc * 0.05:
         return f"{label} inconclusive (wide request timing bounds)"
@@ -158,6 +159,8 @@ def clock_interval(label, first, last):
            if not low * 0.98 - 0.002 <= duration <= high * 1.02 + 0.002]
     if bad:
         return f"{label} {', '.join(bad)} outside PC bounds with 2% allowance"
+    if frames <= 0:
+        return f"{label} inconclusive (no preview progress, send i and t)"
     return None
 
 
@@ -174,7 +177,7 @@ def check_clocks(host, rounds):
     failures = [reason for reason in (quiet, loaded) if reason]
     if failures:
         raise ValueError("Clock check - " + " / ".join(failures))
-    print("PASS Both clocks tracked the PC within the test allowance")
+    print("PASS Both clocks tracked the PC and the preview advanced in both intervals")
 
 
 def main():
@@ -185,7 +188,7 @@ def main():
     mode.add_argument("--diagnose", action="store_true",
                       help="Test HTTP, CoAP and DNS-SD independently using the board's IPv4 address")
     mode.add_argument("--clock", action="store_true",
-                      help="Compare PC time, Zephyr uptime and TIM2, first quiet then under traffic")
+                      help="Compare PC time, Zephyr uptime and TIM2 with the camera preview running")
     parser.add_argument("--rounds", type=int)
     args = parser.parse_args()
     if args.diagnose:

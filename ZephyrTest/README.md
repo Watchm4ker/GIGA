@@ -4,7 +4,7 @@ Start here for a new **native Windows x64** workspace. The application runs on t
 
 The first milestone is a moving cyan bar and a reply to the serial command `i`. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
 
-**Clock test v8.2** builds on [Services v8.1](https://github.com/Watchm4ker/GIGA/commit/affe08c369c544b4bd668e443f1c79131052ba5c). The board served 60 HTTP and 60 CoAP requests over IPv6 while capturing frames, handling touches and saving to GPT exFAT. Zephyr reported 25.475 s during 50.748 s on the PC. This branch adds measurements and keeps the v8.1 kernel clock settings. For an existing workspace, [update the build](#updating-an-existing-workspace) and run the [clock comparison](#8-compare-the-clocks).
+**Camera timing test v8.3** builds on [v8.2](https://github.com/Watchm4ker/GIGA/commit/761a08401ee756707fbcd123788979ec7c36c504). During a live preview, TIM2 tracked the PC while Zephyr uptime advanced at half speed. This test lets SysTick interrupt the camera frame handler and measures time inside it. The CPU frequency, kernel tick settings, camera format, radio and storage paths stay the same. For an existing workspace, [update the build](#updating-an-existing-workspace) and run the [clock comparison](#8-compare-the-clocks). See the [measurements](VALIDATION.md#observed-on-the-giga-with-v82).
 
 ## 1. Install the Windows tools
 
@@ -38,7 +38,7 @@ Use a **new, empty** directory. Keep the checkout name `GIGA`. These commands us
 ```powershell
 New-Item -ItemType Directory -Path C:\z
 Set-Location C:\z
-git clone --branch zephyr-v8-clock https://github.com/Watchm4ker/GIGA.git GIGA
+git clone --branch zephyr-v8-camera-timing https://github.com/Watchm4ker/GIGA.git GIGA
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py setup
 ```
@@ -140,7 +140,7 @@ Wi-Fi scans before joining. V8 selects the strongest eligible mesh node for this
 | `h` | Toggle the five-second serial heartbeat. The reply confirms on or off. Reset returns to quiet mode. The display animation and capture run in either mode. |
 | Touch | Tap the corners and centre. Look for a magenta marker and changing serial coordinates. The live preview can redraw over a marker. Touch never writes to storage. |
 | Camera | Cover and uncover the lens. The centre preview changes, `frames` advances and `i` says `live`. The GC2145 uses I²C address `0x3C` and 320 × 240 RGB565, high byte first. Use `b` to toggle byte order if colours are wrong. |
-| `t` | Print the clock settings, startup interval and a brief awake measurement. See [section 8](#8-compare-the-clocks). |
+| `t` | Print the clock settings, interrupt priorities, camera timings, startup interval and a brief awake measurement. See [section 8](#8-compare-the-clocks). |
 | `n` | Wait for `End n`. With credentials, look for `up=0 scan=0`, at least one match, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. A dash means no preferred address yet. `-115` means pending or unattempted. A second report is read-only. Reset to retry a failed join. |
 | `u` | Insert a backed-up **exFAT** test drive in USB-A. Wait for `detected` and send `u`. Look for `Read-only OK GPT exFAT`, `Read-only OK MBR exFAT` or `Read-only OK unpartitioned exFAT`, followed by the sector and cluster sizes. FAT32 still works with the same commands. |
 | `w` | Optional write test independent of the camera. A new `GIGA000.TST` or the next free name is created. Wait for `Readback OK` and CRC32. |
@@ -172,12 +172,12 @@ A successful `u` verifies the layout and a root-directory read. A save can still
 
 Keep the local credentials header and existing SDK. If `n` reported `No Wi-Fi interface` or `AIROC=-11` with `wifi=0`, the scan and join have not run. The v2 result `stage=whd-on WHD=0xffffff8c` together with `last=CMD53/-116` identifies a timeout waiting for [SDIO transfer completion](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1646-L1661). The two numbers encode the same error. Keep the mesh settings unchanged.
 
-For an existing workspace at `N:\Zephyr`, close the monitor and keep your working ignored `ZephyrTest\arduino_secrets.h`. Fetch and switch to the clock branch the first time. If already on that branch, use `git -C .\GIGA pull --ff-only` instead. No west update or new library is required.
+For an existing workspace at `N:\Zephyr`, close the monitor and keep your working ignored `ZephyrTest\arduino_secrets.h`. Fetch and switch to the camera timing branch the first time. If already on that branch, use `git -C .\GIGA pull --ff-only` instead. No west update or new library is required.
 
 ```powershell
 Set-Location N:\Zephyr
 git -C .\GIGA fetch origin
-git -C .\GIGA switch --track origin/zephyr-v8-clock
+git -C .\GIGA switch --track origin/zephyr-v8-camera-timing
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py clean-build
 ```
 
@@ -298,14 +298,27 @@ The board passes the combined check when the square keeps moving, the preview st
 
 ## 8. Compare the clocks
 
-1. Boot the M7 and wait for the preview. Send `t` once over USB-C. Save all four lines starting with `Clock v8.2`. The radio and service banners still say v8 and v8.1. `t` also works offline.
+1. Boot the M7 and wait for the preview. Send `t` once over USB-C. Save the six lines from `Clock v8.3` through `Awake`. Check for `IRQ preempt SysTick=1 DCMI=5` and a nonzero `DCMI callbacks` count. The radio and service banners still say v8 and v8.1. `t` also works offline.
 2. Send `n` for the current address. Run **GIGA - Compare clocks** with the board's numeric IPv4 or IPv6 address. For link-local IPv6, include the Windows LAN interface index after `%`. Alternatively use the following PowerShell command from the workspace root, substituting the board's address.
 3. Leave the preview running throughout. Keep other activity steady for the first run. The PC pauses its requests for 10 seconds and then sends 20 HTTP/CoAP pairs. The three HTTP samples used to measure the intervals are additional. No file writes are needed.
-4. Save the `Quiet` and `Loaded` lines even if the clock test reports a failure. Send `t` again if the rates differ. For a second, longer run, append `--rounds 60`. To compare storage load, follow the USB checks only during that second traffic phase.
+4. Save the `Quiet` and `Loaded` lines even if the clock test reports a failure. Send `t` again after the run and save the `IRQ` and `DCMI` lines. For a second, longer run, append `--rounds 60`. To compare storage load, follow the USB checks only during that second traffic phase.
 
 ```powershell
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\probe.py --clock 192.0.2.42
 ```
+
+**Pass criteria.** The kernel and TIM2 should both run close to `1.0x` in both periods. The preview must advance in each period. The probe reports `fps` against PC time. Check for a moving image, an increasing callback count and zero timing errors. The earlier preview averaged about 7.2 frames per real second.
+
+The `IRQ` line reads the active preemption priorities from the processor. Lower numbers take precedence. The device tree keeps camera IRQ 78 and changes its priority from 0 to 4. Zephyr adds a reserved priority level on this build. If SysTick and DCMI still show the same value, verify the flashed image before interpreting the test.
+
+The `DCMI` line summarizes the time between entering [HAL suspend](https://github.com/zephyrproject-rtos/hal_stm32/blob/c9550199186236d610092f4005f8c9bae2a6bfcf/stm32cube/stm32h7xx/drivers/src/stm32h7xx_hal_dcmi.c#L521-L558) and returning from resume in the [continuous frame callback](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/video/video_stm32_dcmi.c#L91-L133). Statistics accumulate since boot. A callback can run without a free output buffer, so its count may exceed delivered frames.
+
+| Field | How to read it |
+| --- | --- |
+| `callbacks`, `errors` | Valid pairs and skipped pairs. A failed timer read or HAL call skips the pair. Zero valid pairs leaves the averages at zero. |
+| `mean_us`, `peak_us` | Mean and maximum elapsed microseconds measured by TIM2, including any nested interrupts. |
+| `suspend_us` | Mean time through suspend, which can wait for capture to stop. The remainder includes queue operations, any frame copy and resume. |
+| `kernel_us` | Mean for the same interval from Zephyr's cycle counter. Compare with `mean_us` to see if the kernel counts time during camera work. |
 
 TIM2 is a 32-bit counter with no pin output or scheduled alarms. The [clock tree](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/clock_control/clock_stm32_ll_h7.c#L744-L756) gives TIM2 240 MHz with APB1 divided by two. A prescaler of 239 yields a nominal 1 MHz. The M7 and SysTick are configured for 480 MHz and the camera still uses TIM1. TIM2 runs independently of kernel tick accounting but shares the board's clock source. The PC provides the external comparison. Reserve TIM2 for this test on both cores.
 
@@ -313,17 +326,17 @@ TIM2 is a 32-bit counter with no pin output or scheduled alarms. The [clock tree
 
 | Observed ratios to PC time | Interpretation |
 | --- | --- |
-| Both near 1.0 | Repeat under the original workload if the earlier discrepancy is absent. |
-| TIM2 near 1.0, kernel near 0.5 | Focus on SysTick and kernel timekeeping. Compare `Early Wi-Fi` and `Awake` before drawing conclusions about CPU speed. |
+| Both near 1.0 | Confirm the preview still advances. Repeat with storage activity and 60 rounds. |
+| TIM2 near 1.0, kernel near 0.5 | Compare `kernel_us` with `mean_us`. A large deficit points inside the camera work. If they agree, check for delays elsewhere before changing the camera driver. |
 | Both near 0.5 | Check the shared clock source, dividers and an independent wall clock. |
 | Only TIM2 disagrees | Inspect its clock selection, prescaler and ownership. |
 | A mismatch occurs only with traffic | Compare quiet and loaded readings with and without active USB transfers. Check interrupt latency and timer reloads. |
 
 The PC bounds each sample between sending the request and receiving the reply. `+/-` shows half the resulting timing range. The test flags a difference outside those bounds with a 2% plus 2 ms allowance and marks uncertainty above 5% inconclusive. This screens for large discrepancies. TIM2 rolls over every 71.6 minutes. The probe handles one rollover and rejects intervals that could span a full counter period. Repeat if the board resets or the 32-bit millisecond uptime wraps.
 
-The [pinned SysTick driver](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/timer/cortex_m_systick.c#L26-L47) describes how multiple wraps during interrupt masking can lose elapsed time. This is one possible mechanism. The earlier measurements alone cannot identify the cause. No scaling factor is applied to the JSON counters, kernel timeouts or log times.
+The [pinned SysTick driver](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/timer/cortex_m_systick.c#L26-L47) describes how multiple wraps during interrupt masking can lose elapsed time. Equal priorities can delay SysTick for an entire frame callback. The [emulator experiment](VALIDATION.md#camera-interrupt-test-with-v83) checks this mechanism. The physical timing test determines whether moving that interrupt resolves the GIGA discrepancy. No scaling factor is applied to the JSON counters, kernel timeouts or log times.
 
-To return to the previous firmware, switch to `zephyr-v8-services`, run `clean-build` and flash the M7 again.
+To return to the previous firmware, switch to `zephyr-v8-clock`, run `clean-build` and flash the M7 again.
 
 ## Project references
 
