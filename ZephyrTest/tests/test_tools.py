@@ -165,6 +165,38 @@ class Radio(unittest.TestCase):
                 for name in (call, "__wrap_" + call):
                     self.assertTrue(symbols.get_symbol_by_name(name), name)
 
+    def test_camera_dma(self):
+        from elftools.elf.elffile import ELFFile
+        sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
+        self.addCleanup(sys.path.pop, 0)
+        from devicetree import dtlib
+        nodes = dtlib.DT(str(board.OUT / "zephyr.dts")).label2node
+        phandle, channel, slot, _, _ = struct.unpack(">5I", nodes["dcmi"].props["dmas"].value)
+        self.assertEqual(phandle, nodes["dma2"].props["phandle"].to_num())
+        self.assertEqual((channel, slot), (1, 75))
+        irqs = nodes["dma2"].props["interrupts"].to_nums()
+        self.assertEqual(irqs[::2], [56, 57, 58, 59, 60, 68, 69, 70])
+        self.assertEqual(irqs[1::2], [4] + [0] * 7)
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            elf = ELFFile(f)
+            symbols = elf.get_section_by_name(".symtab")
+            table = elf.get_section_by_name("sw_isr_table").data()
+            for irq, name in ((56, "dma_stm32_irq_1_0"), (78, "stm32_dcmi_isr")):
+                handler = symbols.get_symbol_by_name(name)[0]["st_value"]
+                self.assertEqual(struct.unpack_from("<I", table, irq * 8 + 4)[0], handler)
+            for name in ("HAL_DCMI_ErrorCallback", "HAL_DCMI_FrameEventCallback",
+                         "giga_dcmi_frame", "camera_dma_poll"):
+                self.assertEqual(symbols.get_symbol_by_name(name)[0]["st_info"]["bind"],
+                                 "STB_GLOBAL", name)
+            self.assertFalse(symbols.get_symbol_by_name("giga_dcmi_sync_error"))
+            for name, low, high in (("camera_dma_frame", 0x24000000, 0x24080000),
+                                    ("queued_frame", 0xC0000000, 0xC0800000)):
+                buffer = symbols.get_symbol_by_name(name)[0]
+                self.assertEqual(buffer["st_size"], 320 * 240 * 2)
+                self.assertEqual(buffer["st_value"] % 32, 0)
+                self.assertGreaterEqual(buffer["st_value"], low)
+                self.assertLessEqual(buffer["st_value"] + buffer["st_size"], high)
+
     def test_network_services(self):
         from elftools.elf.elffile import ELFFile
         config = dict(line.split("=", 1) for line in (board.OUT / ".config").read_text().splitlines()
@@ -297,7 +329,7 @@ class ClockCheck(unittest.TestCase):
                 probe.clock_interval("Stall", self.sample(10), self.sample(5000, 1))
 
     def test_old_image_and_timer_errors(self):
-        for data, error in (({}, "v8.5"), (dict(tim2_us=0, tim2_rc=-19), "unavailable"),
+        for data, error in (({}, "v8.6"), (dict(tim2_us=0, tim2_rc=-19), "unavailable"),
                             (dict(tim2_us=-1, tim2_rc=0), "Invalid TIM2")):
             with patch.object(probe, "http", return_value=data), self.assertRaisesRegex(ValueError, error):
                 probe.clock_sample("::1")

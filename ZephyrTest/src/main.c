@@ -13,7 +13,7 @@
 static const struct device *const console = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
 static const struct device *const dcmi = DEVICE(dcmi);
 static uint16_t *screen;
-static uint8_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) dma_frames[2][FRAME_BYTES];
+static uint8_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) queued_frame[FRAME_BYTES];
 static uint16_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) preview[HEIGHT][WIDTH];
 static K_MUTEX_DEFINE(frame_lock);
 static atomic_t tx, ty;
@@ -89,8 +89,12 @@ static int start_camera(void)
 	if (rc) return rc;
 	if (fmt.pitch != WIDTH * 2 || fmt.width != WIDTH || fmt.height != HEIGHT ||
 	    fmt.pixelformat != VIDEO_PIX_FMT_RGB565) return -ENOTSUP;
-	for (int i = 0; i < 2; i++) {
-		struct video_buffer *b = video_import_buffer(dma_frames[i], FRAME_BYTES);
+	/* Zephyr 4.5.1 keeps the first buffer for circular DMA and copies
+	 * complete frames to the second one for the application.
+	 */
+	uint8_t *buffers[] = {camera_dma_frame, queued_frame};
+	for (size_t i = 0; i < ARRAY_SIZE(buffers); i++) {
+		struct video_buffer *b = video_import_buffer(buffers[i], FRAME_BYTES);
 		if (!b) return -ENOMEM;
 		b->type = VIDEO_BUF_TYPE_OUTPUT;
 		rc = video_enqueue(dcmi, b);
@@ -177,7 +181,12 @@ int main(void)
 			}
 		}
 		irq_probe_poll();
-		if (!camera_rc) capture();
+		if (!camera_rc) {
+			int rc = camera_dma_poll();
+
+			if (rc < 0) camera_rc = rc;
+			else if (!rc) capture();
+		}
 		int64_t now = k_uptime_get();
 		if (now >= next_draw) {
 			next_draw = now + 100;

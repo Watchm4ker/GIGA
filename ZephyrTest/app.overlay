@@ -69,6 +69,15 @@
 	};
 };
 
+/* On H747 with DMAMUX, channel 1 maps to stream 0 (IRQ 56). Keep the
+ * other seven priorities unchanged. Both camera lines run below TIM5
+ * and cannot interrupt each other inside the HAL.
+ */
+&dma2 {
+	interrupts = <56 4>, <57 0>, <58 0>, <59 0>,
+		     <60 0>, <68 0>, <69 0>, <70 0>;
+};
+
 &dcmi {
 	status = "okay";
 	zephyr,deferred-init;

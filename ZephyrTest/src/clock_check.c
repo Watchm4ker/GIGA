@@ -125,7 +125,7 @@ static void report_frame_timing(void)
 void clock_check_report(void)
 {
 	/* The RCC fields describe the configured dividers. */
-	printk("Clock v8.5 kernel=%u CMSIS=%u ticks/s=%u TIM2=%u Hz rc=%d\n",
+	printk("Clock v8.6 kernel=%u CMSIS=%u ticks/s=%u TIM2=%u Hz rc=%d\n",
 	       sys_clock_hw_cycles_per_sec(), (unsigned)SystemCoreClock,
 	       CONFIG_SYS_CLOCK_TICKS_PER_SEC, ref_hz, ref_rc);
 	printk("RCC SWS=%u PLLsrc=%u M=%u N=%u P=%u D1CFGR=%08x D2CFGR=%08x\n",
@@ -137,6 +137,7 @@ void clock_check_report(void)
 	       (unsigned)RCC->D1CFGR, (unsigned)RCC->D2CFGR);
 	tim5_clock_report();
 	report_frame_timing();
+	camera_dma_report();
 	if (ref_rc) return;
 	printk("Early Wi-Fi kernel=%u ms TIM2=%u us\n", early_ms, early_us);
 

@@ -2,7 +2,15 @@ cmake_minimum_required(VERSION 3.20.0)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(giga_test)
 target_sources(app PRIVATE src/main.c src/partition.c src/media.c src/storage.c src/network.c
-                           src/clock_check.c src/tim5_clock.c src/irq_probe.c)
+                           src/clock_check.c src/tim5_clock.c src/irq_probe.c src/camera_dma.c)
+
+# Give just the pinned DCMI driver's two callbacks private names. The HAL
+# resolves its weak callbacks to camera_dma.c. Good frames still use the
+# driver's FIFO. Keep its synchronous stop/restart out of the DMA ISR.
+set_property(SOURCE "${ZEPHYR_BASE}/drivers/video/video_stm32_dcmi.c"
+             TARGET_DIRECTORY drivers__video APPEND PROPERTY COMPILE_DEFINITIONS
+             HAL_DCMI_ErrorCallback=giga_dcmi_sync_error
+             HAL_DCMI_FrameEventCallback=giga_dcmi_frame)
 
 # Reuse the tickless core from the Zephyr revision pinned in west.yml.
 set_property(SOURCE src/tim5_clock.c APPEND PROPERTY INCLUDE_DIRECTORIES

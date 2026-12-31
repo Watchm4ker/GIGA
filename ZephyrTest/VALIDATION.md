@@ -8,12 +8,12 @@ A separate Linux x86-64 workspace was initialized from this manifest using Pytho
 
 | Configuration | Flash of 786,432 | Internal RAM of 524,288 | SDRAM of 8,388,608 |
 | --- | ---: | ---: | ---: |
-| No secrets header | 733,868 | 237,173 | 1,382,400 |
-| Test SSID and dummy passphrase | 740,744 | 243,701 | 1,382,400 |
+| No secrets header | 734,864 | 390,837 | 1,228,800 |
+| Test SSID and dummy passphrase | 741,744 | 397,365 | 1,228,800 |
 
 Both images started at `0x08040000` and passed the vector and ELF-to-binary checks. A full build reported one unused local variable, `errors`, in upstream `drivers/sdhc/sdhc_stm32.c` with logging disabled. The Windows x64 dfu-util archive's hash, filename and extraction were checked on Linux. No board was flashed.
 
-All 48 host tests passed for each v8.5 build, including an extra offline build with CRLF line endings in the radio configuration. The two offline binaries were byte-identical. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+All 52 host tests passed for each v8.6 build, including an extra offline build with CRLF line endings in the radio configuration. The two offline binaries were byte-identical. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
 
 The radio tests check the generated device tree for the SDMMC1 radio and clock divisors, confirm that the startup hooks and timing adapter survived linking and compare the embedded CYW4343W firmware, 1DX NVRAM and regulatory data with their sources. These hooks depend on the pinned Zephyr SD stack and Infineon driver. Recheck them when updating the manifest.
 
@@ -54,6 +54,7 @@ From `ZephyrTest` after building, Windows can run the board-independent Python t
 
 ```powershell
 ..\..\.venv\Scripts\python.exe .\tests\test_sdk.py -v
+..\..\.venv\Scripts\python.exe .\tests\test_irq.py -v
 ..\..\.venv\Scripts\python.exe .\tests\test_tools.py -v
 ```
 
@@ -199,11 +200,30 @@ A separate Cortex-M7 QEMU harness on `mps2/an500` used emulated timers to test t
 
 Two consecutive simulated `j` runs completed both windows and recorded 10,040 samples each. Both identified the injected interrupt and locked thread. Replaying a report over a virtual serial port with the matching test ELF resolved both function names. These simulations do not establish the source of the delays on the GIGA.
 
+## Observed on the GIGA with v8.5
+
+| Interval | Elapsed ms | Frames | TIM5 interrupts | At least 1 ms late | Mean of late interrupts | Peak delay |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 10,010 | 84 | 4,062 | 41 | 122.297 ms | 122.560 ms |
+| Sampled | 10,034 | 82 | 3,984 | 42 | 122.270 ms | 122.461 ms |
+
+TIM7 recorded 10,064 observations with no gaps and a maximum spacing of 999 µs. All 5,107 overdue samples were in vector 72, external IRQ 56, with BASEPRI clear. This is DMA2 stream 0. The v8.5 label incorrectly expected stream 1. The sampler retains one instruction address per context, taken at the greatest observed delay. That address resolved to `HAL_DCMI_Stop+0x68`, the branch polling `DCMI_CR_CAPTURE` in the [STM32H7 HAL](https://github.com/zephyrproject-rtos/hal_stm32/blob/c9550199186236d610092f4005f8c9bae2a6bfcf/stm32cube/stm32h7xx/drivers/src/stm32h7xx_hal_dcmi.c#L467-L506). The other samples identify the IRQ only.
+
+In v8.5 the [Zephyr error callback](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/video/video_stm32_dcmi.c#L64-L89) stops and restarts capture directly. IRQ 56 had the same priority as TIM5. Over the sampled interval the 42 late deliveries account for about 5.14 seconds of accumulated timer delay. This is a measure of lateness. The trace cannot distinguish an overrun leading to a DMA abort from an independent DMA error. The earlier `DCMI callbacks` error count measures only the suspend/resume timing pairs.
+
+## Camera recovery tests with v8.6
+
+The [M7 tests](tests/test_tools.py) check DMA2 stream 0 in the linked interrupt table, both camera priorities, the seven unchanged DMA priorities, the new callback bindings and both 32-byte-aligned frame locations. M7 disassembly shows the DMA error path entering the application callback. The stop and restart calls are in `camera_dma_poll`. The old synchronous error handler was discarded at link time.
+
+The [host simulation](tests/camera_recovery.c) exercises the production callbacks with simulated registers. It rejects frame events during errors, tests a delayed clear over uptime rollover, checks both sets of fault flags and verifies that the stop and restart run outside the ISR. It covers a stuck capture, wrong destination, failed stop and failed restart. It also passed AddressSanitizer and UndefinedBehaviorSanitizer with leak detection disabled.
+
+A separate Zephyr Cortex-M7 QEMU test on `mps2/an500` simulated the camera registers, HAL operations and frame events. It injected 42 faults per ten-second window and held the capture bit for 122 ms each time. All 84 restarts completed, with no TIM5 delays of at least 1 ms. The maximum simulated delay was 2 µs. TIM7 recorded 10,038 samples, zero overdue and zero gaps. The host tool read the report through a virtual serial port. This verifies scheduling in the model. It does not establish which hardware flag starts recovery, how fast the physical GIGA will run or whether the memory change prevents overruns.
+
 ## Still to verify
 
 - Native Windows tool installation, VS Code task execution, WinUSB and DFU handoff to USB serial.
 - Panel orientation, touch alignment, camera colour fidelity and stable frame rate relative to an external clock.
-- Run the [v8.5 interrupt test](README.md#9-measure-interrupt-delays) on the GIGA with live preview and no deliberate network or storage activity. Check the two delay reports, sampling gaps and interrupted functions. Repeat the [clock comparison](README.md#8-compare-the-clocks) with sustained network and storage activity separately.
+- Run the [v8.6 interrupt test](README.md#9-measure-interrupt-delays) on the GIGA with live preview and no deliberate network or storage activity. Check the frame counts, TIM5 delays, DMA target, error flags and restarts together. Then repeat the [clock comparison](README.md#8-compare-the-clocks) and the combined storage test.
 - Confirm the saved files on a PC after reconnecting the drive. The GIGA readback can include data still in the drive's cache. Other flash drives and native Zephyr FAT32 writes still need separate hardware checks.
 
 A working Arduino/Mbed configuration is documented in [the board notes](../AGENTS.md). Zephyr uses different drivers. Results for one runtime do not establish hardware compatibility for the other.

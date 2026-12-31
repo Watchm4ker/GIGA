@@ -125,7 +125,7 @@ def clock_sample(host):
     report = http(host)
     after = time.perf_counter()
     if "tim2_us" not in report or "tim2_rc" not in report:
-        raise ValueError("Missing TIM2 readings. Flash the v8.5 IRQ test and send t.")
+        raise ValueError("Missing TIM2 readings. Flash the v8.6 camera DMA test and send t.")
     if type(report["tim2_rc"]) is not int or report["tim2_rc"] != 0:
         raise ValueError(f"TIM2 unavailable (rc={report['tim2_rc']}). Send t.")
     if type(report["tim2_us"]) is not int or not 0 <= report["tim2_us"] < 2**32:

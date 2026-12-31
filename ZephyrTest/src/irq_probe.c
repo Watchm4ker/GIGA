@@ -89,7 +89,7 @@ static const char *context_name(unsigned int vector)
 	case -2: return "PendSV";
 	case SDMMC1_IRQn: return "SDMMC1";
 	case TIM5_IRQn: return "TIM5";
-	case DMA2_Stream1_IRQn: return "camera-DMA";
+	case DMA2_Stream0_IRQn: return "camera-DMA";
 	case DCMI_IRQn: return "DCMI";
 	case LTDC_IRQn: return "LTDC";
 	case OTG_HS_IRQn: return "USB-A";
@@ -121,6 +121,7 @@ static void report_samples(void)
 
 static void begin_window(void)
 {
+	camera_dma_reset_stats();
 	tim5_clock_reset();
 	started = k_uptime_get_32();
 	start_frames = atomic_get(&frames);
@@ -137,7 +138,7 @@ void irq_probe_start(void)
 		printk("Wait for End j\n");
 		return;
 	}
-	printk("IRQ test v8.5 / 10 s baseline then 10 s sampled / leave preview running\n");
+	printk("IRQ test v8.6 / 10 s baseline then 10 s sampled / leave preview running\n");
 	printk("Map isr=0x%08x end=0x%08x\n", (uint32_t)(uintptr_t)tim7_probe_isr,
 	       (uint32_t)(uintptr_t)__text_region_end);
 	phase = BASELINE;
@@ -154,12 +155,13 @@ void irq_probe_poll(void)
 	printk("%s ms=%u frames=%u\n", phase == BASELINE ? "Baseline" : "Sampled",
 	       elapsed, (uint32_t)atomic_get(&frames) - start_frames);
 	tim5_clock_report();
+	camera_dma_report();
 	if (phase == BASELINE) {
 		phase = OBSERVING;
 		observer_on();
-		printk("IRQ priorities TIM7=%u TIM5=%u DCMI=%u\n",
+		printk("IRQ priorities TIM7=%u TIM5=%u DCMI=%u DMA2_Stream0=%u\n",
 		       NVIC_GetPriority(TIM7_IRQn), NVIC_GetPriority(TIM5_IRQn),
-		       NVIC_GetPriority(DCMI_IRQn));
+		       NVIC_GetPriority(DCMI_IRQn), NVIC_GetPriority(DMA2_Stream0_IRQn));
 		begin_window();
 		TIM7->CR1 = TIM_CR1_CEN;
 	} else {
