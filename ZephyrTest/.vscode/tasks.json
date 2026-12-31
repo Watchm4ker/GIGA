@@ -117,6 +117,20 @@
       "problemMatcher": []
     },
     {
+      "label": "GIGA - Diagnose services",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "tools/probe.py",
+        "--diagnose",
+        "${input:ipv4}"
+      ],
+      "problemMatcher": []
+    },
+    {
       "label": "GIGA - Discover and probe",
       "type": "process",
       "command": "${workspaceFolder}/../../.venv/bin/python",
@@ -131,6 +145,11 @@
     }
   ],
   "inputs": [
+    {
+      "id": "ipv4",
+      "type": "promptString",
+      "description": "Board IPv4 address shown by the n command"
+    },
     {
       "id": "port",
       "type": "promptString",

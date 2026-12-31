@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import board
@@ -95,6 +95,24 @@ class RadioTransport(unittest.TestCase):
 
 @unittest.skipUnless((board.OUT / "zephyr.elf").exists(), "Build firmware first")
 class Radio(unittest.TestCase):
+    def test_network_services(self):
+        from elftools.elf.elffile import ELFFile
+        config = dict(line.split("=", 1) for line in (board.OUT / ".config").read_text().splitlines()
+                      if line.startswith("CONFIG_"))
+        self.assertGreaterEqual(int(config["CONFIG_ZVFS_POLL_MAX"]), 4)
+        self.assertEqual(config["CONFIG_MDNS_RESPONDER_IFACE_LIST"], '""')
+        for key in ("MDNS_RESPONDER_RUNTIME_IFACE_CONTROL", "MDNS_RESPONDER_IFACE_POLICY_ALLOWLIST",
+                    "MDNS_RESPONDER_DNS_SD", "NET_STATISTICS_DNS", "NET_STATISTICS_PER_INTERFACE"):
+            self.assertEqual(config["CONFIG_" + key], "y")
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            symbols = ELFFile(f).get_section_by_name(".symtab")
+            def address(name):
+                return symbols.get_symbol_by_name(name)[0]["st_value"]
+            self.assertLessEqual(address("_dns_sd_rec_list_start"), address("giga_http"))
+            self.assertLess(address("giga_http"), address("_dns_sd_rec_list_end"))
+            if symbols.get_symbol_by_name("poll_errors"):
+                self.assertTrue(symbols.get_symbol_by_name("mdns_responder_enable_iface"))
+
     def test_sdio_clock(self):
         sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
         self.addCleanup(sys.path.pop, 0)
@@ -183,6 +201,38 @@ class USBHost(unittest.TestCase):
 
 
 class Network(unittest.TestCase):
+    def test_diagnostics_continue(self):
+        address = "192.0.2.42"
+        with patch.object(probe, "http", side_effect=TimeoutError("timed out")), \
+             patch.object(probe, "coap", return_value={"coap": 1}) as udp, \
+             patch.object(probe, "discover", side_effect=ValueError("No PTR")) as dns, \
+             patch("builtins.print") as output:
+            with self.assertRaisesRegex(SystemExit, "HTTP TCP/80, DNS-SD"):
+                probe.diagnose(address)
+            udp.assert_called_once_with(address)
+            dns.assert_called_once_with(address)
+            self.assertTrue(any("CoAP UDP/5683 PASS" in str(c) for c in output.call_args_list))
+
+    def test_discovery_uses_selected_lan(self):
+        import zeroconf
+        address = "192.0.2.42"
+        info = MagicMock(port=80, server="giga-test.local.")
+        info.parsed_addresses.return_value = [address]
+        with patch.object(probe.socket, "socket") as route, \
+             patch.object(zeroconf, "Zeroconf") as zc, \
+             patch.object(zeroconf, "ServiceBrowser") as browser:
+            route.return_value.__enter__.return_value.getsockname.return_value = ("192.0.2.2", 32000)
+            zc.return_value.__enter__.return_value.get_service_info.return_value = info
+            def announce(client, service, handlers):
+                handlers[0](client, service, "GIGA-Test." + service, zeroconf.ServiceStateChange.Added)
+                return MagicMock()
+            browser.side_effect = announce
+            self.assertEqual(probe.discover(address), address)
+            self.assertEqual(zc.call_args.kwargs["interfaces"], ["192.0.2.2"])
+            info.parsed_addresses.return_value = ["192.0.2.99"]
+            with self.assertRaisesRegex(ValueError, "different board"):
+                probe.discover(address)
+
     def test_bad_counter(self):
         with patch.object(probe, "http", return_value={"uptime_ms": 1, "http": 0}), \
              patch.object(probe, "coap", return_value={"uptime_ms": 2, "http": 0}):

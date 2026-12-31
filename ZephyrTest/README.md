@@ -4,7 +4,7 @@ Start here for a new **native Windows x64** workspace. The application runs on t
 
 The first milestone is a moving cyan bar and a reply to the serial command `i`. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
 
-**Bench status** — USB-A v3 passed file and camera BMP readback on GPT exFAT. Radio v7 verified the firmware and NVRAM, reported zero SDIO errors and saw four matching scan results. The join failed. V8 selects a node from the scan and records join events for the next [bench check](#v8-wi-fi-join). See the [validation notes](VALIDATION.md) for the hardware results so far.
+**Services v8.1** builds on [radio v8](https://github.com/Watchm4ker/GIGA/commit/7cab25355efb8dca1692f0f0b11a2e0383fe57b4). The GIGA joined WPA2, obtained IPv4 and IPv6 link-local addresses and answered ping on both. The [service test](#7-verify-networking-from-windows) addresses the subsequent HTTP and CoAP timeouts and checks multicast discovery separately. See [validation](VALIDATION.md) for simulator results and the remaining hardware checks.
 
 ## 1. Install the Windows tools
 
@@ -38,7 +38,7 @@ Use a **new, empty** directory. Keep the checkout name `GIGA`. These commands us
 ```powershell
 New-Item -ItemType Directory -Path C:\z
 Set-Location C:\z
-git clone https://github.com/Watchm4ker/GIGA.git GIGA
+git clone --branch zephyr-v8-services https://github.com/Watchm4ker/GIGA.git GIGA
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py setup
 ```
@@ -171,11 +171,12 @@ A successful `u` verifies the layout and a root-directory read. A save can still
 
 Keep the local credentials header and existing SDK. If `n` reported `No Wi-Fi interface` or `AIROC=-11` with `wifi=0`, the scan and join have not run. The v2 result `stage=whd-on WHD=0xffffff8c` together with `last=CMD53/-116` identifies a timeout waiting for [SDIO transfer completion](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1646-L1661). The two numbers encode the same error. Keep the mesh settings unchanged.
 
-For a workspace at `N:\Zephyr`, close the monitor and update the firmware from PowerShell.
+For an existing workspace at `N:\Zephyr`, close the monitor and keep your working ignored `ZephyrTest\arduino_secrets.h`. Fetch and switch to the services branch the first time. If already on that branch, use `git -C .\GIGA pull --ff-only` instead. No west update or new library is required.
 
 ```powershell
 Set-Location N:\Zephyr
-git -C .\GIGA pull --ff-only
+git -C .\GIGA fetch origin
+git -C .\GIGA switch --track origin/zephyr-v8-services
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py clean-build
 ```
 
@@ -185,6 +186,8 @@ After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader)
 
 | Report | What to check |
 | --- | --- |
+| `Services v8.1` | On a connected board, `polls` should advance while `errors=0 last_errno=0`. `accepted` counts TCP accepts. `datagrams` counts UDP receives on the CoAP sockets. Compare these with the successful `HTTP` and `CoAP` reply counters. |
+| `mDNS` | Look for `enable=0 joined4=1 joined6=1`. These show the runtime enable result and local group memberships. `DNS rx`, `tx` and `drop` are cumulative interface DNS statistics, including other LAN queries. |
 | `GIGA radio v8` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
 | `Startup` | Last recorded stage of power-up, card detection, function setup, block size or Wi-Fi Host Driver (WHD) startup. If `AIROC=-11`, use `stage`, `function`, `rc` and the hexadecimal `WHD` result to narrow down the failure. `function=-1` means no specific SDIO function applies. |
 | `SDMMC1 polling` | Check the negotiated bus width (normally 4), WHD chip ID (expected 43430 on a 1DX) and number of 32-bit FIFO reads. A chip ID of zero can mean startup stopped before the firmware request. |
@@ -244,6 +247,31 @@ Both clock rates divide evenly from the GIGA's 240 MHz PLL1Q clock. The pinned [
 
 ## 7. Verify networking from Windows
 
+In v8, four successful binds gave `listeners=4/4`. Zephyr's [poll limit](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/lib/os/zvfs/Kconfig#L77-L84) defaulted to three entries. Each native socket requesting input [needs one entry](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/subsys/net/lib/sockets/sockets_inet.c#L2039-L2054). The fourth socket made each poll fail with `ENOMEM` and the application silently retried. ICMP echo continued to work in the IP stack. V8.1 raises the limit to eight, checks it at compile time and reports polling errors.
+
+The mDNS responder uses a separate Zephyr socket service. V8.1 enables it on the Wi-Fi interface after association, HTTP bind and the bounded address wait. It reserves additional multicast memberships. This is an independent test of the missing PTR record.
+
+### Quick check
+
+Run `n`, wait for `End n` and note the service counters. In VS Code choose **GIGA - Diagnose services** and enter the IPv4 address shown by `n`. Alternatively, from the workspace root run the following with the board's current IPv4 address.
+
+```powershell
+Set-Location N:\Zephyr
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\probe.py --diagnose 192.0.2.42
+```
+
+The diagnostic runs HTTP and CoAP once each, then browses for DNS-SD on the PC interface Windows uses to reach the board. It checks the advertised address against the target. It attempts all three checks even after a timeout. Send `n` again.
+
+| Observation | Next check |
+| --- | --- |
+| `polls` stays fixed or `errors` increases | Capture `Services v8.1` and `last_errno`. Check that the board is still connected. |
+| `accepted` or `datagrams` increases but the matching reply counter stays fixed | Check which protocol failed and save the probe output. |
+| Direct checks pass but the PTR is missing | Confirm the displayed PC interface and `joined4=1`. Compare DNS counts before and after the test. |
+| No DNS activity | Check the selected LAN adapter and multicast delivery to the GIGA. |
+| DNS replies leave the stack but the PC sees no matching instance | Check return multicast delivery, the Windows private-network permissions for Python and the advertised address. Background traffic can also increment the counters. |
+
+### Sustained tests
+
 Keep the serial console open. In a **second** VS Code PowerShell terminal at `C:\z\GIGA\ZephyrTest`, start with the actual IPv4 address from `n`. The addresses below are examples. The host and board must be on the same LAN, with peer traffic allowed.
 
 ```powershell
@@ -259,7 +287,7 @@ Use the **PC's** connected LAN interface index after `%`, alongside the board's 
 
 **GIGA - Probe host** runs the address test. **GIGA - Discover and probe** checks DNS-SD over IPv4 for `giga-test._http._tcp.local.`, verifies the advertised host and port, then tests the discovered address. The hostname test uses Windows name resolution. If numeric requests succeed while discovery fails, check Windows private-network firewall permissions for Python, multicast forwarding on the mesh and client isolation.
 
-Each run makes five fresh HTTP `GET /` requests on TCP 80 and five confirmable CoAP `GET /status` requests on UDP 5683. Expect JSON and a final `PASS`. The helper checks uptime, request counters and CoAP message IDs and tokens. You can also open [the status page](http://giga-test.local/) repeatedly. To reproduce a heavier workload, run the following while moving the camera, tapping the panel and saving one snapshot.
+By default each sustained test makes five fresh HTTP `GET /` requests on TCP 80 and five confirmable CoAP `GET /status` requests on UDP 5683. Expect JSON and a final `PASS`. The helper checks uptime, request counters and CoAP message IDs and tokens. You can also open [the status page](http://giga-test.local/) repeatedly. To reproduce a heavier workload, run the following while moving the camera, tapping the panel and saving one snapshot.
 
 ```powershell
 & $python .\tools\probe.py 192.0.2.42 --rounds 30
