@@ -191,8 +191,7 @@
         "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
       },
       "args": [
-        "../Terminal/provision.py",
-        "${input:ipv4}"
+        "../Terminal/provision.py"
       ],
       "problemMatcher": []
     },
@@ -252,8 +251,7 @@
       "args": [
         "tools/probe.py",
         "--terminal",
-        "--diagnose",
-        "${input:ipv4}"
+        "--diagnose"
       ],
       "problemMatcher": []
     }

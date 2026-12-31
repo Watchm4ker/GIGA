@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,10 +19,21 @@ from unittest.mock import MagicMock, patch
 APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP), str(APP / "nodes")]
 import giga_link
+import giga_net
 import provision
 
-HOST = "192.0.2.44"
+HOST = "giga-terminal.local"
+GIGA = "fe80::ab:44"
+LOCAL = "fe80::27"
 PING, ON, OFF = 1, 2, 3
+
+
+def response(query, *addresses, ttl=10):
+    # Zephyr's legacy answer echoes the ID/question and compresses the owner.
+    header = query[:2] + struct.pack(">HHHHH", 0x8400, 1, len(addresses), 0, 0)
+    rr = struct.pack(">HHHIH", 0xc00c, 28, 1, ttl, 16)
+    return header + query[12:] + b"".join(rr + socket.inet_pton(socket.AF_INET6, ip)
+                                         for ip in addresses)
 
 
 def files(private):
@@ -36,20 +48,30 @@ class Packaging(unittest.TestCase):
             root = Path(path)
             keys = files(root)
             self.assertNotEqual(*keys)
-            provision.provision("192.0.2.45", "new", "12345678", root)
+            self.assertEqual(runpy.run_path(str(root / "PicoW/node_config.py"))["HOST"], HOST)
+            provision.provision("fd00::45", "new", "12345678", root)
             for i, (name, entry) in enumerate(provision.BOARDS):
                 folder = root / name
                 self.assertEqual({f.name for f in folder.iterdir()},
-                                 {entry, "node_config.py", "giga_link.py"})
+                                 {entry, "node_config.py", "giga_link.py", "giga_net.py"})
                 config = {}
                 exec((folder / "node_config.py").read_text(), config)
                 self.assertEqual(config["KEY"], keys[i])
                 self.assertEqual(config["NODE"], i + 1)
-                self.assertEqual(config["HOST"], "192.0.2.45")
+                self.assertEqual(config["HOST"], "fd00::45")
                 self.assertNotIn(repr(keys[1-i]), (folder / "node_config.py").read_text())
             (root / "keys.json").unlink()
             with self.assertRaises(ValueError):
                 files(root)
+
+    def test_destinations(self):
+        self.assertEqual(provision.DEFAULT_HOST, HOST)
+        self.assertEqual(provision.destination("GIGA-TERMINAL.local."), HOST)
+        self.assertEqual(provision.destination("FE80::AB:44"), GIGA)
+        for bad in ("192.0.2.44", "fe80::2%13", "router", "bad..local", "giga.example",
+                    "::", "::1", "::ffff:192.0.2.44", "ff02::fb"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                provision.destination(bad)
 
     def test_header(self):
         with tempfile.TemporaryDirectory() as path:
@@ -67,6 +89,62 @@ class Packaging(unittest.TestCase):
                 tag = hmac.digest(key, text, "sha256")
                 self.assertTrue(giga_link._equal(tag, giga_link._mac(key, text)))
                 self.assertFalse(giga_link._equal(tag, bytes(32)))
+
+
+class IPv6(unittest.TestCase):
+    def test_legacy_mdns(self):
+        query = giga_net.question(HOST)
+        self.assertEqual(query[2:], b"\0\0\0\1" + bytes(6) + b"\rgiga-terminal\5local\0\0\x1c\0\1")
+        peer = ("FE80:0:0:0:0:0:AB:44", 5353, 0, 13)
+        good = response(query, "fd00::45", GIGA)
+        self.assertTrue(giga_net.answers(query, good, peer))
+        self.assertFalse(giga_net.answers(query, good, (GIGA, 53)))
+        self.assertFalse(giga_net.answers(query, good, (LOCAL, 5353)))
+        for i in range(len(good)):
+            self.assertFalse(giga_net.answers(query, good[:i], peer))
+        for bad in (bytes([good[0] ^ 1]) + good[1:], good.replace(b"giga", b"fake"),
+                    good.replace(b"\xc0\x0c", b"\xc0\xff"), response(query, GIGA, ttl=0),
+                    response(query, "fd00::45"), good.replace(b"\x00\x1c", b"\x00\x01")):
+            self.assertFalse(giga_net.answers(query, bad, peer))
+
+    def test_direct_ipv6_peer(self):
+        pool = MagicMock()
+        udp = pool.socket.return_value
+        del udp.recvfrom_into
+        endpoint = giga_net.Endpoint(pool, "fd00::123")
+        endpoint.open(LOCAL)
+        pool.socket.assert_called_once_with(pool.AF_INET6, pool.SOCK_DGRAM)
+        udp.bind.assert_called_once_with(("::", 0))
+        udp.sendto.assert_not_called()
+        udp.recvfrom.return_value = (b"data", ("FD00:0:0:0:0:0:0:123", 5683, 0, 0))
+        self.assertEqual(endpoint.send(b"request"), b"data")
+        for wrong in (("fd00::123", 55), ("fd00::124", 5683), ("::ffff:192.0.2.1", 5683)):
+            udp.recvfrom.return_value = (b"data", wrong)
+            with self.assertRaises(OSError):
+                endpoint.send(b"request")
+
+    def test_rediscovery_after_loss(self):
+        pool = MagicMock()
+        udp = pool.socket.return_value
+        del udp.recvfrom_into
+        hosts = iter([GIGA, "fe80::99"])
+
+        def receive(size):
+            request, peer = udp.sendto.call_args.args
+            if peer == ("ff02::fb", 5353):
+                host = next(hosts)
+                return response(request, host), (host, 5353)
+            if peer == (GIGA, 5683):
+                raise OSError("Lost")
+            self.assertEqual(peer, ("fe80::99", 5683))
+            raise StopIteration
+
+        udp.recvfrom.side_effect = receive
+        endpoint = giga_net.Endpoint(pool, HOST)
+        with patch.object(giga_link.gc, "mem_free", return_value=123, create=True), \
+             patch.object(giga_link.time, "sleep"), self.assertRaises(StopIteration):
+            giga_link.run(1, os.urandom(32), endpoint, lambda state: None, lambda: 0, lambda: LOCAL)
+        self.assertEqual(udp.sendto.call_count, 5)  # query, send, retry, query, send
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"), "Linux + OpenSSL")
@@ -108,9 +186,9 @@ class Terminal(unittest.TestCase):
         return out.raw[:n].decode()
 
     def test_two_nodes_udp_and_controls(self):
-        server, client = [self.enterContext(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+        server, client = [self.enterContext(socket.socket(socket.AF_INET6, socket.SOCK_DGRAM))
                           for _ in range(2)]
-        server.bind(("127.0.0.1", 0))
+        server.bind(("::1", 0))
         client.settimeout(1)
         server.settimeout(1)
 
@@ -239,7 +317,7 @@ class Terminal(unittest.TestCase):
     def test_board_entry_points(self):
         # Exercise the board adapters, including each port's different
         # socket receive API, against the real session and generated files.
-        peer = (HOST, 5683)
+        peer = (GIGA, 5683)
         for i, (name, entry) in enumerate(provision.BOARDS):
             folder = self.private / name
             config = SimpleNamespace(**runpy.run_path(str(folder / "node_config.py")))
@@ -249,7 +327,11 @@ class Terminal(unittest.TestCase):
             lamp = MagicMock()
             pin = MagicMock(return_value=lamp)
             radio = MagicMock(connected=True)
-            radio.isconnected.return_value = True
+            radio.addresses = []
+            radio.start_dhcp.side_effect = lambda **kwargs: setattr(radio, "addresses", [LOCAL])
+            radio.ipconfig.return_value = [(LOCAL, 48, 0, 0)]
+            radio.isconnected.return_value = False
+            radio.status.return_value = 2  # CYW43_LINK_NOIP with link-local IPv6
             station = MagicMock(return_value=radio)
             modules = dict(node_config=config, socket=port, board=SimpleNamespace(LED=13),
                            socketpool=SimpleNamespace(SocketPool=lambda wlan: port),
@@ -258,18 +340,22 @@ class Terminal(unittest.TestCase):
 
             def receive(size):
                 request, target = udp.sendto.call_args.args
+                if target == ("ff02::fb", 5353):
+                    return response(request, GIGA), (GIGA, 5353)
                 self.assertEqual(target, peer)
                 return self.send(request)[:size], peer
 
             def receive_into(buf):
                 raw, address = receive(len(buf))
                 buf[:len(raw)] = raw
-                return len(raw), address
+                return len(raw), address + (0, 2)
 
-            def start(node, key, send, led, seconds, reconnect):
-                reconnect()
-                udp.settimeout.assert_called_once_with(2)
-                link = giga_link.Link(node, key, send, led)
+            def start(node, key, endpoint, led, seconds, reconnect):
+                endpoint.open(reconnect())
+                port.socket.assert_called_with(port.AF_INET6, port.SOCK_DGRAM)
+                udp.bind.assert_called_with((LOCAL, 0))
+                udp.settimeout.assert_called_with(2)
+                link = giga_link.Link(node, key, endpoint.send, led)
                 link.poll(seconds(), 12000)
                 self.assertTrue(self.lib.queue_command(self.now, i, ON))
                 self.assertTrue(link.poll(seconds(), 13000))
@@ -278,27 +364,36 @@ class Terminal(unittest.TestCase):
                 self.assertFalse(self.lib.field(i, 3))
 
             udp.recvfrom.side_effect = receive
-            udp.recvfrom_into.side_effect = receive_into
-            with patch.dict(sys.modules, modules), patch.object(time, "ticks_ms", lambda: 100, create=True), \
+            if i == 0:
+                udp.recvfrom_into.side_effect = receive_into
+            else:
+                del udp.recvfrom_into
+            with patch.dict(sys.modules, modules), patch.object(time, "sleep"), \
+                 patch.object(time, "ticks_ms", lambda: 100, create=True), \
                  patch.object(time, "ticks_diff", lambda a, b: a-b, create=True), \
                  patch.object(giga_link, "run", side_effect=start):
                 runpy.run_path(str(folder / entry))
             if i == 0:
                 pin.assert_called_once_with(13)
                 self.assertIs(lamp.value, True)
+                radio.start_dhcp.assert_called_once_with(ipv6=True)
             else:
                 pin.assert_called_once_with("LED", pin.OUT)
                 lamp.value.assert_called_with(True)
+                radio.connect.assert_not_called()
 
     @unittest.skipUnless(shutil.which("micropython"), "Optional MicroPython Unix port")
     def test_micropython_udp(self):
         root = self.private / "PicoW"
         shutil.copyfile(APP / "tests/micropython_client.py", root / "udp.py")
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
-            server.bind(("127.0.0.1", 0))
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as server:
+            server.bind(("::1", 0))
             server.settimeout(3)
             with subprocess.Popen(["micropython", "udp.py", str(server.getsockname()[1])],
                                   cwd=root) as child:
+                query, peer = server.recvfrom(256)
+                self.assertEqual(query[12:], giga_net.question(HOST)[12:])
+                server.sendto(response(query, "::1"), peer)
                 for i in range(6):
                     raw, peer = server.recvfrom(256)
                     server.sendto(self.send(raw), peer)

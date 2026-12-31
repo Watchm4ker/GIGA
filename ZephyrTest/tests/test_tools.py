@@ -472,9 +472,41 @@ class Network(unittest.TestCase):
                 handlers[0](client, service, "giga-terminal." + service, zeroconf.ServiceStateChange.Added)
                 return MagicMock()
             browser.side_effect = terminal_announce
-            info.parsed_addresses.return_value = [address]
+            info.parsed_scoped_addresses.return_value = ["fe80::abcd%13", "fd00::abcd"]
             info.server = "giga-terminal.local."
-            self.assertEqual(probe.discover(address, "giga-terminal"), address)
+            self.assertEqual(probe.discover(None, "giga-terminal"), "fd00::abcd")
+            self.assertEqual(zc.call_args.kwargs["ip_version"], zeroconf.IPVersion.V6Only)
+            info.parsed_scoped_addresses.assert_called_with(zeroconf.IPVersion.V6Only)
+            self.assertEqual(probe.discover("fe80::abcd%13", "giga-terminal"), "fe80::abcd%13")
+            info.parsed_scoped_addresses.return_value = [address, "fe80::abcd"]
+            with self.assertRaisesRegex(ValueError, "AAAA"):
+                probe.discover(None, "giga-terminal")
+
+    def test_terminal_probe_by_name(self):
+        with patch.object(sys, "argv", ["probe.py", "--terminal", "--diagnose"]), \
+             patch.object(probe, "discover", return_value="fe80::abcd%13") as discover, \
+             patch.object(probe, "http") as tcp, patch.object(probe, "coap") as udp, \
+             patch("builtins.print"):
+            probe.main()
+            discover.assert_called_once_with(None, "giga-terminal")
+            tcp.assert_called_once_with("fe80::abcd%13")
+            udp.assert_called_once_with("fe80::abcd%13")
+
+    def test_terminal_clock_and_direct_ipv6(self):
+        with patch.object(sys, "argv", ["probe.py", "--terminal", "--clock", "--rounds", "60"]), \
+             patch.object(probe, "discover", return_value="fd00::abcd"), \
+             patch.object(probe, "check_clocks") as clocks:
+            probe.main()
+            clocks.assert_called_once_with("fd00::abcd", 60)
+        with patch.object(sys, "argv", ["probe.py", "--terminal", "fe80::abcd%13"]), \
+             patch.object(probe, "discover") as discover, patch.object(probe, "exercise") as run:
+            probe.main()
+            discover.assert_not_called()
+            run.assert_called_once_with("fe80::abcd%13", 5)
+        for bad in ("192.0.2.44", "fe80::abcd", "::ffff:192.0.2.44"):
+            with patch.object(sys, "argv", ["probe.py", "--terminal", bad]), \
+                 redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                probe.main()
 
     def test_bad_counter(self):
         with patch.object(probe, "http", return_value={"uptime_ms": 1, "http": 0}), \

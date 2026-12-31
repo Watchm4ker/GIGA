@@ -81,15 +81,22 @@ static void connection_report(void)
 		printk("Radio unavailable before scan. Check SDMMC1, AIROC and startup stage below.\n");
 		return;
 	}
-	char ip4[16] = "-", ip6[46] = "-";
+	char ip[46] = "-", ip6[46] = "-";
+#ifdef GIGA_TERMINAL
+	struct net_in6_addr *global = net_if_ipv6_get_global_addr(NET_ADDR_PREFERRED, &iface);
+	if (global) net_addr_ntop(NET_AF_INET6, global, ip, sizeof(ip));
+	const char *family = "IPv6";
+#else
 	struct net_in_addr *v4 = net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED);
+	if (v4) net_addr_ntop(NET_AF_INET, v4, ip, sizeof(ip));
+	const char *family = "IPv4";
+#endif
 	struct net_in6_addr *v6 = net_if_ipv6_get_ll(iface, NET_ADDR_PREFERRED);
-	if (v4) net_addr_ntop(NET_AF_INET, v4, ip4, sizeof(ip4));
 	if (v6) net_addr_ntop(NET_AF_INET6, v6, ip6, sizeof(ip6));
-	printk("Wi-Fi up=%d scan=%d seen=%d matches=%d join=%d link=%d IPv4=%s IPv6-LL=%s\n",
+	printk("Wi-Fi up=%d scan=%d seen=%d matches=%d join=%d link=%d %s=%s IPv6-LL=%s\n",
 	       (int)atomic_get(&up_result), (int)atomic_get(&scan_result),
 	       (int)atomic_get(&seen), (int)atomic_get(&matches),
-	       (int)atomic_get(&join_result), (int)atomic_get(&wifi_up), ip4, ip6);
+	       (int)atomic_get(&join_result), (int)atomic_get(&wifi_up), family, ip, ip6);
 	printk(CONFIG_NET_HOSTNAME ".local listeners=%d/4 HTTP=%d CoAP=%d\n",
 	       (int)atomic_get(&listeners), (int)atomic_get(&http_ok), (int)atomic_get(&coap_ok));
 	if (atomic_get(&wifi_up)) {
@@ -201,13 +208,13 @@ static void http(int server)
 }
 
 #ifdef GIGA_TERMINAL
-void terminal_address(char address[16])
+const char *terminal_address(void)
 {
 	struct net_if *iface = radio_iface();
-	struct net_in_addr *ip = iface && atomic_get(&wifi_up) ?
-		net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED) : NULL;
-	if (!ip || !net_addr_ntop(NET_AF_INET, ip, address, 16))
-		strcpy(address, "No IPv4");
+	if (!iface || !atomic_get(&wifi_up)) return "No Wi-Fi";
+	if (!net_if_ipv6_get_ll(iface, NET_ADDR_PREFERRED)) return "No IPv6";
+	if (atomic_get(&mdns_result)) return "No mDNS";
+	return CONFIG_NET_HOSTNAME ".local";
 }
 #endif
 
@@ -225,6 +232,7 @@ static void coap(int fd)
 	if (n >= 0) atomic_inc(&datagrams);
 #ifdef GIGA_TERMINAL
 	if (n >= 4 && n < sizeof(buf) && buf[1] == COAP_METHOD_POST) {
+		if (peer.ss_family != NET_AF_INET6) return;
 		size_t len = terminal_post(buf, n, out);
 		if (len && zsock_sendto(fd, out, len, ZSOCK_MSG_DONTWAIT,
 				       (struct net_sockaddr *)&peer, addrlen) == len) atomic_inc(&coap_ok);
@@ -290,8 +298,14 @@ static void worker(void *a, void *b, void *c)
 	for (size_t i = 0; i < ARRAY_SIZE(p); i++) {
 		p[i] = (struct zsock_pollfd){.fd = listen_on(i & 1, i < 2), .events = ZSOCK_POLLIN};
 	}
-	while (k_uptime_get() - start < 11500 &&
-	       !net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED)) k_msleep(100);
+	while (k_uptime_get() - start < 11500) {
+#ifdef GIGA_TERMINAL
+		if (net_if_ipv6_get_ll(iface, NET_ADDR_PREFERRED)) break;
+#else
+		if (net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED)) break;
+#endif
+		k_msleep(100);
+	}
 	k_sem_give(&early);
 	/* On this board the radio starts dormant. Enable the responder on the
 	 * associated interface after the address wait and HTTP bind.

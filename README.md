@@ -4,7 +4,7 @@
 
 The [terminal build and installation guide](Terminal/README.md) covers the Zephyr touchscreen console, private provisioning and both test nodes. Select **Feather2** (Adafruit ESP32 Feather V2, CircuitPython) or **PicoW** (Pico W, MicroPython) to inspect uptime and free memory, ping the device and control its LED. Keep the GC2145 preview running while saving snapshots and event logs to USB-A.
 
-The terminal is an opt-in build. The standard Zephyr build still runs the hardware diagnostics.
+Both nodes find `giga-terminal.local` using mDNS and use IPv6 for authenticated CoAP. No address reservation is required. The terminal is an opt-in build. The standard Zephyr build still runs the hardware diagnostics.
 
 ## Arduino camera starter
 

@@ -6,16 +6,14 @@ import time
 import wifi
 import node_config as config
 from giga_link import run
+from giga_net import Endpoint, link_local
 
 if config.NODE != 1:
     raise ValueError("Install the Feather2 configuration")
 
 led = digitalio.DigitalInOut(board.LED)
 led.switch_to_output(value=False)
-peer = (config.HOST, 5683)
-pool = socketpool.SocketPool(wifi.radio)
-udp = None
-buffer = bytearray(128)
+endpoint = Endpoint(socketpool.SocketPool(wifi.radio), config.HOST)
 
 
 def set_led(value):
@@ -23,24 +21,20 @@ def set_led(value):
 
 
 def reconnect():
-    global udp
     if not wifi.radio.connected:
-        if udp is not None:
-            udp.close()
-            udp = None
+        endpoint.close()
         wifi.radio.connect(config.SSID, config.PASSWORD, timeout=12)
-    if udp is None:
-        udp = pool.socket(pool.AF_INET, pool.SOCK_DGRAM)
-        udp.settimeout(2)
-
-
-def send(packet):
-    udp.sendto(packet, peer)
-    size, address = udp.recvfrom_into(buffer)
-    if address[0] != peer[0] or address[1] != peer[1]:
-        raise OSError("Wrong peer")
-    return bytes(buffer[:size])
+    local = link_local(wifi.radio.addresses)
+    if not local:
+        # On ESP32 this starts link-local address creation after association.
+        wifi.radio.start_dhcp(ipv6=True)
+        for _ in range(15):
+            time.sleep(0.2)
+            local = link_local(wifi.radio.addresses)
+            if local:
+                break
+    return local
 
 
 print("Feather2 / CircuitPython")
-run(config.NODE, config.KEY, send, set_led, lambda: int(time.monotonic()), reconnect)
+run(config.NODE, config.KEY, endpoint, set_led, lambda: int(time.monotonic()), reconnect)

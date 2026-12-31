@@ -104,6 +104,6 @@ void terminal_update(uint16_t *screen, bool live)
 	view.saved = atomic_get(&saved);
 	view.busy = storage_busy();
 	snprintk(view.storage, sizeof(view.storage), "%s", storage_state());
-	terminal_address(view.address);
+	snprintk(view.address, sizeof(view.address), "%s", terminal_address());
 	dashboard_render(screen, &view);
 }

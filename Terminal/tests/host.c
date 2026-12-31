@@ -33,7 +33,7 @@ bool layout_check(void)
 {
 	static uint16_t storage[480*800 + 2];
 	storage[0] = storage[480*800+1] = 123;
-	struct dashboard view = {.live = true, .mounted = true, .address = "192.0.2.44",
+	struct dashboard view = {.live = true, .mounted = true, .address = "giga-terminal.local",
 				 .storage = "mounted"};
 	session_view(&view);
 	dashboard_render(storage + 1, &view);

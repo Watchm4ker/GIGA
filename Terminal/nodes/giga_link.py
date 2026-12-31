@@ -111,13 +111,13 @@ class Link:
         return False
 
 
-def run(node, key, send, set_led, seconds, reconnect):
-    link = Link(node, key, send, set_led)
+def run(node, key, endpoint, set_led, seconds, reconnect):
+    link = Link(node, key, endpoint.send, set_led)
     backoff = 1
     connected = False
     while True:
         try:
-            reconnect()
+            endpoint.open(reconnect())
             gc.collect()
             changed = link.poll(seconds(), gc.mem_free())
             if not connected:
@@ -127,6 +127,9 @@ def run(node, key, send, set_led, seconds, reconnect):
             # A new command gets a prompt confirmation in a fresh exchange.
             time.sleep(0.1 if changed else 2)
         except (OSError, RuntimeError) as exc:
+            # The retransmission within a single poll uses the same peer.
+            # After a failed poll, discard it and ask mDNS again.
+            endpoint.close()
             # Driver exceptions can contain connection details. Only show type.
             print("Retry in", backoff, "s", type(exc).__name__)
             if connected:

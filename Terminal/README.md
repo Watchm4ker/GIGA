@@ -2,17 +2,19 @@
 
 This Zephyr M7 profile turns the GIGA Display Shield into a local console for **Feather2** (Adafruit ESP32 Feather V2 with CircuitPython) and **PicoW** (Raspberry Pi Pico W with MicroPython). It uses the same GC2145 RGB565 preview, early mesh Wi-Fi join, TIM5 clock, AXI camera DMA and guarded USB-A storage as the [bench image](../ZephyrTest/README.md).
 
-Each node initiates a two-way CoAP exchange about every two seconds. The GIGA displays authenticated reports, queues one command at a time for each board and records confirmations. No broker, PC service or extra node libraries are required. Both nodes can change DHCP addresses. Only the GIGA needs a stable IPv4 address.
+Both nodes find **`giga-terminal.local`** over IPv6 multicast DNS (mDNS). Each node initiates a signed CoAP exchange over IPv6 about every two seconds. The GIGA displays reports, queues one command per board and records confirmations. No address reservation, broker, PC service or extra node libraries are required.
+
+**Upgrading from the first prototype** — Keep `Terminal\private\keys.json` and the working Wi-Fi header. Pull `main`, rerun provisioning without an address, flash the terminal and replace all four files on each node. The updated firmware accepts node reports only on IPv6. Both nodes need the new `giga_net.py`.
 
 ## 1. Prepare a local installation
 
-Use a **trusted test LAN** with 2.4 GHz WPA2 Personal and client-to-client UDP port 5683 allowed. Reserve the GIGA's current DHCP address at the router. The nodes use the numeric IPv4 address. The GIGA retains the bench firmware's IPv6 listeners and advertises `giga-terminal.local` over mDNS.
+Use a **trusted test LAN** with 2.4 GHz WPA2 Personal. Put all three boards on the same link and allow IPv6 multicast on UDP 5353 and device-to-device UDP 5683. The nodes resolve the GIGA's AAAA record and normally use its link-local address. Leave the mesh's normal Wi-Fi and DHCP settings in place. Some board firmware, particularly the ESP32 [CircuitPython Wi-Fi implementation](https://github.com/adafruit/circuitpython/blob/11.0.1/ports/espressif/common-hal/wifi/__init__.c), can still rely on DHCPv4 during Wi-Fi association. The discovery and node protocols use IPv6. The GIGA retains dual-stack read-only bench diagnostics.
 
 The [provisioner](provision.py) creates a separate random 32-byte authentication key for each board. The keys authenticate reports and commands using HMAC-SHA-256 with fresh nonces. **The traffic is readable on the LAN.** Keep secrets out of messages. Anyone with a copy of a board's key can impersonate that board or send it authenticated replies. HTTP and CoAP status remain public on the LAN. Do not forward ports to the internet. See [protocol and limits](PROTOCOL.md).
 
 For an existing V8.6 workspace, leave the working, ignored `ZephyrTest\arduino_secrets.h` in place. The existing west manifest already includes the crypto modules. For a new workspace, follow the [native Windows setup](../ZephyrTest/README.md) first. Keep the exact checkout name `GIGA`.
 
-From PowerShell, close any serial monitor. Stop if a command fails. Replace the sample address with the IPv4 address from the bench image's `n` report.
+Close any serial monitor and run the following in PowerShell. Stop if a command fails.
 
 ```powershell
 Set-Location N:\Zephyr
@@ -22,14 +24,13 @@ git -C .\GIGA pull --ff-only origin main
 
 $python = 'N:\Zephyr\.venv\Scripts\python.exe'
 $board = '.\GIGA\ZephyrTest\tools\board.py'
-$ip = '192.0.2.44'   # Replace this example
-& $python .\GIGA\Terminal\provision.py $ip
+& $python .\GIGA\Terminal\provision.py
 & $python $board build --terminal
 ```
 
 The provisioner reads simple quoted `SECRET_SSID` and `SECRET_PASS` definitions, with or without `#pragma once`. For a complex C header, append `--prompt` and enter Wi-Fi details privately. The tool leaves the GIGA's existing header alone.
 
-Keep **`Terminal\private`, both build folders and the credentials header private**. The generated packages contain Wi-Fi credentials and one node key each. The GIGA image contains both keys. Back up `private\keys.json` securely. Running the tool again refreshes the packages from source and preserves the keys. If only the GIGA's IP changes, rerun provisioning and replace both nodes' configuration files. To rotate both keys, move the whole private directory to secure offline storage, provision again, rebuild and reinstall all three boards.
+Keep **`Terminal\private`, both build folders and the credentials header private**. The generated packages contain Wi-Fi credentials and one node key each. The GIGA image contains both keys. Back up `private\keys.json` securely. Running the tool again refreshes the packages from source and preserves the keys. With mDNS enabled, a change of address requires no reprovisioning. To rotate both keys, move the whole private directory to secure offline storage, provision again, rebuild and reinstall all three boards.
 
 ## 2. Install the terminal
 
@@ -44,7 +45,7 @@ Check for `Image OK` before flashing. Flashing replaces the running M7 applicati
 
 The uploader rebuilds, checks the selected profile, M7 vectors, size and ELF against the binary, and requires one Arduino DFU device. If DFU fails, follow the [WinUSB instructions](../ZephyrTest/README.md#5-install-with-the-arduino-dfu-bootloader). To restore the bench application double-tap RST and run `& $python $board flash`.
 
-The panel can remain blank for up to 12 seconds during early Wi-Fi. Expect two offline cards, the GIGA IPv4 address and a live camera preview. Use `n` on USB-C at 115200 baud to check `join=0 link=1` and `listeners=4/4`. If the GIGA loses its Wi-Fi link, restore the network and reset the GIGA. This prototype retains the bench firmware's single early join.
+The panel can remain blank for up to 12 seconds during early Wi-Fi. Expect two offline cards, `GIGA-TERMINAL.LOCAL` and a live camera preview. Use `n` on USB-C at 115200 baud to check `join=0 link=1`, `listeners=4/4`, an `IPv6-LL` address and `joined6=1`. The separate `IPv6` field shows the first preferred non-link-local address when available. If the GIGA loses its Wi-Fi link, restore the network and reset the GIGA. This prototype retains the bench firmware's single early join.
 
 ## 3. Install the two nodes
 
@@ -52,8 +53,8 @@ Back up any startup programs already on the boards. Deploy the **contents** of e
 
 | Board | Source under `GIGA\Terminal\private` | Copy first | Copy last |
 | --- | --- | --- | --- |
-| Feather2 | `Feather2\` | `node_config.py` and `giga_link.py` | `code.py` |
-| Pico W | `PicoW\` | `node_config.py` and `giga_link.py` | `main.py` |
+| Feather2 | `Feather2\` | `node_config.py`, `giga_net.py`, `giga_link.py` | `code.py` |
+| Pico W | `PicoW\` | `node_config.py`, `giga_net.py`, `giga_link.py` | `main.py` |
 
 **Feather2** uses the original ESP32. Its USB connector provides serial access. A CIRCUITPY drive is not expected. Use [Thonny over serial](https://learn.adafruit.com/welcome-to-circuitpython/the-circuitpy-drive) with the CircuitPython interpreter and Feather2 COM port. Stop the current script, open the Files pane, and upload the files above to `/`. Close the serial connection and reset. Use the [Feather ESP32 V2 build](https://circuitpython.org/board/adafruit_feather_esp32_v2/) if a required module is missing. The node controls the red LED on GPIO13 (`board.LED`). The program supplies its own Wi-Fi settings. Leave any Web Workflow credentials out of the deployment folder.
 
@@ -63,12 +64,20 @@ Back up any startup programs already on the boards. Deploy the **contents** of e
 & $python -m pip install mpremote
 $port = 'COM9'   # Replace with the Pico W serial port
 Push-Location .\GIGA\Terminal\private\PicoW
-& $python -m mpremote connect $port fs cp node_config.py giga_link.py main.py :
+& $python -m mpremote connect $port fs cp node_config.py giga_net.py giga_link.py main.py :
 Pop-Location
 & $python -m mpremote connect $port reset
 ```
 
-Each board starts with its LED off. Its console prints its name, `GIGA online` after the first completed exchange, and command names. A timeout causes a retry with backoff. Check that the configured IP matches the GIGA screen, both stations can reach it and the two deployment folders haven't been swapped. Reprovision using the original keys after any source updates. Edit the tracked [node sources](nodes), since provisioning refreshes the private copies.
+Each board starts with its LED off. Its console should print `mDNS AAAA giga-terminal.local`, `CoAP IPv6` with the discovered address and finally `GIGA online` after a signed exchange. A failed exchange closes the socket and triggers fresh discovery with backoff. If the address appears but authentication never succeeds, verify that both nodes got their own configuration and that the GIGA was built with the matching keys. Edit the tracked [node sources](nodes) and rerun provisioning after source changes.
+
+### If discovery stalls
+
+Check `joined6=1` on the GIGA and make sure the mesh forwards IPv6 multicast between access points. An older runtime may need an update for IPv6 sockets. On Feather2 check `wifi.radio.addresses` after calling [`start_dhcp(ipv6=True)`](https://docs.circuitpython.org/en/latest/shared-bindings/wifi/index.html). On PicoW check [`wifi.ipconfig("addr6")`](https://docs.micropython.org/en/latest/library/network.html). The scripts use the Wi-Fi interface's own link-local address.
+
+To bypass multicast, append the GIGA's unicast IPv6 address from `n` to the provisioning command. For example, if the GIGA reports `fd00::1234`, run `& $python .\GIGA\Terminal\provision.py 'fd00::1234'`. A link-local address such as `fe80::1234` also works on one link. Copy the refreshed `node_config.py` to both nodes and reset them. The GIGA keys stay unchanged. Omit any PC interface suffix on the boards. Rerun without an address to return to mDNS.
+
+On the PC, direct link-local probes **do** need the local network adapter's interface index. Use `Get-NetIPInterface -AddressFamily IPv6` to find the correct index. For example, `& $python .\GIGA\ZephyrTest\tools\probe.py --terminal 'fe80::1234%13'` bypasses discovery. Substitute the actual address and index. The name-based probe prefers an advertised ULA, then a global address or a scoped link-local address.
 
 ## 4. Use the console
 
@@ -90,11 +99,11 @@ Use a backed-up FAT32 or exFAT drive. GPT, MBR and unpartitioned media follow th
 
 ## 5. First hardware test
 
-1. Confirm the displayed IP. Check the read-only services with `& $python .\GIGA\ZephyrTest\tools\probe.py $ip --terminal --diagnose`. This exercises HTTP, CoAP status and DNS-SD. It does not sign node requests.
+1. Confirm the displayed name. Run `& $python .\GIGA\ZephyrTest\tools\probe.py --terminal --diagnose`. This browses DNS-SD over IPv6 and tests HTTP and CoAP status over IPv6. The signed node exchange is checked separately below.
 2. Start Feather2 alone. Select its card and tap **Ping**. Expect a Pong showing CircuitPython, then a confirmation. Use `r` to see the full version. Toggle its physical LED.
 3. Start PicoW. Verify the second card separately and check its LED. With both boards online, use `1+` followed by `2-`. Confirm that only Feather2 is lit. Swap the states.
 4. Unplug one node. After 10 seconds it should show offline. The other board and camera should keep running. Reconnect it and verify automatic registration.
-5. Probe a USB drive, save the log and take a snapshot. Verify both files on the PC. For a load check use `& $python .\GIGA\ZephyrTest\tools\probe.py $ip --terminal --clock --rounds 60` while the nodes are active.
+5. Probe a USB drive, save the log and take a snapshot. Verify both files on the PC. For a load check use `& $python .\GIGA\ZephyrTest\tools\probe.py --terminal --clock --rounds 60` while the nodes are active.
 
 ## Host validation
 
@@ -109,4 +118,6 @@ The C tests share the firmware session and renderer, with an OpenSSL substitute 
 
 The first prototype passed 57 bench tests and 11 terminal tests, including a UDP exchange with the MicroPython 1.29.0 Unix port. Both generated packages compiled with the corresponding CircuitPython 11.0.1 and MicroPython 1.29.0 cross-compilers. A separate Zephyr Cortex-M7 QEMU check exercised the actual PSA adapter with simulated entropy and exchanged signed frames with both Python identities over a virtual serial link. Both simulated LEDs were acknowledged. The GIGA build uses the STM32 entropy driver.
 
-With test credentials, the M7 terminal build used 751,264 of 786,432 flash bytes and 410,933 of 524,288 internal RAM bytes. These are linker figures. Runtime stack peaks and sustained performance on the three physical boards remain to be measured.
+The IPv6 revision passed 59 bench and 15 terminal tests on the host. The MicroPython Unix test sends an AAAA query and signed CoAP reports over IPv6 loopback with a simulated mDNS reply. Both generated packages passed the cross-compilers. Live multicast on the mesh remains a hardware check.
+
+With test credentials, the M7 IPv6 terminal build used 751,484 of 786,432 flash bytes and 410,997 of 524,288 internal RAM bytes. These are linker figures. Runtime stack peaks and sustained performance on the three physical boards remain to be measured.

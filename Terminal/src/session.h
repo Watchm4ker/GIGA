@@ -25,7 +25,7 @@ struct dashboard {
 	struct node nodes[2];
 	struct record recent[VISIBLE]; /* newest first */
 	unsigned selected, count;
-	char address[16], storage[16];
+	char address[24], storage[16];
 	bool mounted, busy, live;
 	uint32_t saved;
 };

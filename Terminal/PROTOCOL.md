@@ -2,7 +2,13 @@
 
 The GIGA is the CoAP server. Each node initiates a session every two seconds and makes a second poll promptly after a command. The server never opens a connection to the node. This lets nodes move between mesh access points and change IP addresses while retaining their provisioned identities.
 
-The transport uses [CoAP over UDP](https://www.rfc-editor.org/rfc/rfc7252) on port 5683. The application defines a small authenticated binary body. This is a private profile for testing. A generic CoAP client can still read `GET /status`. `GET /` over HTTP also returns only board diagnostics.
+The transport uses [CoAP over UDP](https://www.rfc-editor.org/rfc/rfc7252) on IPv6 port 5683. The application defines a small authenticated binary body. This is a private profile for testing. A generic CoAP client can still read `GET /status`. `GET /` over HTTP also returns only board diagnostics. Both read-only endpoints remain dual-stack.
+
+## Discovery
+
+Each node sends a [one-shot mDNS query](https://www.rfc-editor.org/rfc/rfc6762#section-5.1) for `giga-terminal.local. IN AAAA` from an ephemeral port on its Wi-Fi link-local address to `[ff02::fb]:5353`. The [Zephyr responder](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/subsys/net/lib/dns/mdns_responder.c) sends a unicast response. The client checks the query ID, question, owner, record type, lifetime and source address. It uses the responding address only if that address appears in the AAAA answers. The parser accepts the echoed name or a compression pointer to that name.
+
+Discovery locates a candidate. Authentication still depends on the node key and both nonces. The node retains its peer while exchanges succeed and rediscovers after a failed poll or Wi-Fi address change. A provisioned IPv6 literal bypasses mDNS. The node clients never fall back to an A record. The PC diagnostic browses the HTTP service over IPv6 DNS-SD and selects a usable AAAA address.
 
 ## Wire format
 

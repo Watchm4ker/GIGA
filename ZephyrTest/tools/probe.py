@@ -46,6 +46,20 @@ def coap(host, port=5683):
     return validate(data[11:])
 
 
+def terminal_addresses(records):
+    """Keep a link-local scope from zeroconf. Prefer a ULA when available."""
+    result = []
+    for address in records:
+        ip = ipaddress.ip_address(address)
+        if (ip.version != 6 or ip.ipv4_mapped or ip.is_multicast or ip.is_unspecified or
+                ip.is_loopback or (ip.is_link_local and ip.scope_id in (None, "0"))):
+            continue
+        result.append(ip)
+    if not result:
+        raise ValueError("No usable GIGA AAAA record. Supply a ULA or fe80::...%index.")
+    return [str(ip) for ip in sorted(result, key=lambda ip: (ip.is_link_local, not ip.is_private))]
+
+
 def discover(expected=None, hostname="giga-test"):
     from zeroconf import IPVersion, ServiceBrowser, ServiceStateChange, Zeroconf
     from threading import Event
@@ -58,7 +72,8 @@ def discover(expected=None, hostname="giga-test"):
             seen.set()
 
     options = {}
-    if expected:
+    terminal = hostname == "giga-terminal"
+    if expected and not terminal:
         # Select the same PC interface as the direct IPv4 tests. Connecting
         # a UDP socket selects a route without sending any packets.
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
@@ -66,27 +81,32 @@ def discover(expected=None, hostname="giga-test"):
             local = route.getsockname()[0]
         print(f"DNS-SD via local IPv4 {local}", flush=True)
         options["interfaces"] = [local]
-    with Zeroconf(ip_version=IPVersion.V4Only, **options) as zc:
+    version = IPVersion.V6Only if terminal else IPVersion.V4Only
+    with Zeroconf(ip_version=version, **options) as zc:
         browser = ServiceBrowser(zc, service, handlers=[found])
         try:
             if not seen.wait(8):
                 raise ValueError("No DNS-SD PTR for " + instance)
             info = zc.get_service_info(service, instance, timeout=6000)
-            if (not info or info.port != 80 or (info.server or "").lower() != hostname + ".local."
-                    or not info.parsed_addresses()):
+            if not info or info.port != 80 or (info.server or "").lower() != hostname + ".local.":
                 raise ValueError("Missing DNS-SD address or invalid SRV record")
-            if expected and expected not in info.parsed_addresses():
-                raise ValueError(f"DNS-SD advertised a different board address {info.parsed_addresses()}")
-            print(f"DNS-SD PASS {info.server}:{info.port} {info.parsed_addresses()}")
-            return expected or info.parsed_addresses()[0]
+            addresses = (terminal_addresses(info.parsed_scoped_addresses(IPVersion.V6Only))
+                         if terminal else info.parsed_addresses())
+            if not addresses or (expected and expected not in addresses):
+                raise ValueError(f"DNS-SD advertised a different board address {addresses}")
+            print(f"DNS-SD PASS {info.server}:{info.port} {addresses}")
+            return expected or addresses[0]
         finally:
             browser.cancel()
 
 
-def diagnose(host, hostname="giga-test"):
+def diagnose(host, hostname="giga-test", discovered=False):
     """Run all three checks even if a previous service timed out."""
     failed = []
-    for label, method in (("HTTP TCP/80", http), ("CoAP UDP/5683", coap), ("DNS-SD", discover)):
+    checks = [("HTTP TCP/80", http), ("CoAP UDP/5683", coap)]
+    if not discovered:
+        checks.append(("DNS-SD", discover))
+    for label, method in checks:
         try:
             result = method(host, hostname) if label == "DNS-SD" else method(host)
         except (OSError, ValueError, client.HTTPException, ImportError) as exc:
@@ -185,17 +205,17 @@ def main():
     parser.add_argument("--terminal", action="store_true", help="Use giga-terminal.local for DNS-SD")
     parser.add_argument("host", nargs="?", help="IPv4, hostname or unbracketed fe80::...%%index")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--discover", action="store_true", help="Verify DNS-SD over IPv4 first")
+    mode.add_argument("--discover", action="store_true", help="Verify DNS-SD before probing")
     mode.add_argument("--diagnose", action="store_true",
-                      help="Test HTTP, CoAP and DNS-SD independently using the board's IPv4 address")
+                      help="Test HTTP, CoAP and DNS-SD with bench IPv4 or terminal mDNS/IPv6")
     mode.add_argument("--clock", action="store_true",
                       help="Compare PC time, Zephyr uptime and TIM2 with the camera preview running")
     parser.add_argument("--rounds", type=int)
     args = parser.parse_args()
     hostname = "giga-terminal" if args.terminal else "giga-test"
-    if args.diagnose:
-        if args.rounds is not None:
-            parser.error("--diagnose runs each check once. Omit --rounds.")
+    if args.diagnose and args.rounds is not None:
+        parser.error("--diagnose runs each check once. Omit --rounds.")
+    if args.diagnose and not args.terminal:
         try:
             host = str(ipaddress.IPv4Address(args.host or ""))
         except ValueError:
@@ -204,14 +224,27 @@ def main():
     rounds = (20 if args.clock else 5) if args.rounds is None else args.rounds
     if not 1 <= rounds <= 100:
         parser.error("Use 1 to 100 rounds")
-    discovered = discover(hostname=hostname) if args.discover else None
-    host = args.host or discovered or hostname + ".local"
+    if args.terminal:
+        by_name = not args.host or args.host.lower().rstrip(".") == hostname + ".local"
+        host = None
+        if not by_name:
+            try:
+                host = terminal_addresses([args.host])[0]
+            except ValueError:
+                parser.error("Use giga-terminal.local, a unicast IPv6 address or fe80::...%index")
+        if by_name or args.discover:
+            host = discover(host, hostname)
+        if args.diagnose:
+            return diagnose(host, hostname, discovered=by_name)
+    else:
+        discovered = discover(hostname=hostname) if args.discover else None
+        host = args.host or discovered or hostname + ".local"
     if not host.isascii() or any(c.isspace() for c in host):
         parser.error("Use an address or hostname without a URL scheme or spaces")
     if host.lower().startswith("fe80:") and "%" not in host:
         parser.error("Include the local interface index, for example fe80::1234%12")
     if args.clock:
-        if not args.host or rounds < 5:
+        if (not args.terminal and not args.host) or rounds < 5:
             parser.error("--clock requires the board's numeric address and at least 5 rounds")
         try:
             ipaddress.ip_address(host)
