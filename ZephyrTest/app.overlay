@@ -16,9 +16,20 @@
 &st7701 { zephyr,deferred-init; };
 &gt911 { zephyr,deferred-init; };
 
-/* Free-running reference for the M7 test. TIM2 gets 240 MHz on APB1.
- * Leave the camera PWM on TIM1 and the kernel on SysTick. No pin output.
+/* TIM5 runs continuously. Compare channel 1 schedules the next kernel
+ * timeout without resetting the count. Neither timer uses a pin.
  */
+/ {
+	chosen {
+		zephyr,system-timer = &timers5;
+	};
+};
+
+&timers5 {
+	status = "okay";
+};
+
+/* Keep TIM2 as a separately read 1 MHz reference and TIM1 for camera PWM. */
 &timers2 {
 	status = "okay";
 	st,prescaler = <239>;
@@ -55,7 +66,7 @@
 &dcmi {
 	status = "okay";
 	zephyr,deferred-init;
-	/* Keep IRQ 78. Let SysTick preempt the continuous-mode frame copy. */
+	/* Keep IRQ 78. Let the timer preempt the continuous-mode frame copy. */
 	interrupts = <78 4>;
 	pinctrl-0 = <&dcmi_hsync_ph8 &dcmi_pixclk_pa6 &dcmi_vsync_pi5
 		     &dcmi_d0_ph9 &dcmi_d1_ph10 &dcmi_d2_ph11 &dcmi_d3_pg11

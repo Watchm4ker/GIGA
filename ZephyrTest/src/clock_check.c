@@ -8,8 +8,8 @@
 #include <stm32h7xx_hal.h>
 
 BUILD_ASSERT(DT_IRQN(DT_NODELABEL(dcmi)) == DCMI_IRQn);
-BUILD_ASSERT(DT_IRQ(DT_NODELABEL(dcmi), priority) > CONFIG_CORTEX_M_SYSTICK_INTERRUPT_PRIORITY,
-	     "SysTick must be able to preempt the DCMI frame callback");
+BUILD_ASSERT(DT_IRQ(DT_NODELABEL(dcmi), priority) > DT_IRQ(DT_CHOSEN(zephyr_system_timer), priority),
+	     "TIM5 must be able to preempt the DCMI frame callback");
 
 static const struct device *const ref = DEVICE_DT_GET(DT_NODELABEL(clock_ref));
 static int ref_rc = -EAGAIN;
@@ -115,8 +115,8 @@ static void report_frame_timing(void)
 	irq_unlock(key);
 	uint32_t n = MAX(s.callbacks, 1U);
 
-	printk("IRQ preempt SysTick=%u DCMI=%u (lower runs first)\n",
-	       preempt_priority(SysTick_IRQn), preempt_priority(DCMI_IRQn));
+	printk("IRQ preempt TIM5=%u DCMI=%u (lower runs first)\n",
+	       preempt_priority(TIM5_IRQn), preempt_priority(DCMI_IRQn));
 	printk("DCMI callbacks=%u mean_us=%u suspend_us=%u kernel_us=%u peak_us=%u errors=%u\n",
 	       s.callbacks, (uint32_t)(s.elapsed_us / n), (uint32_t)(s.suspend_us / n),
 	       (uint32_t)(s.kernel_us / n), s.peak_us, s.errors);
@@ -124,10 +124,8 @@ static void report_frame_timing(void)
 
 void clock_check_report(void)
 {
-	/* Never read SysTick->CTRL here. That would clear the driver's COUNTFLAG.
-	 * The RCC fields describe the current dividers, not a measured frequency.
-	 */
-	printk("Clock v8.3 kernel=%u CMSIS=%u ticks/s=%u TIM2=%u Hz rc=%d\n",
+	/* The RCC fields describe the configured dividers. */
+	printk("Clock v8.4 kernel=%u CMSIS=%u ticks/s=%u TIM2=%u Hz rc=%d\n",
 	       sys_clock_hw_cycles_per_sec(), (unsigned)SystemCoreClock,
 	       CONFIG_SYS_CLOCK_TICKS_PER_SEC, ref_hz, ref_rc);
 	printk("RCC SWS=%u PLLsrc=%u M=%u N=%u P=%u D1CFGR=%08x D2CFGR=%08x\n",
@@ -137,6 +135,7 @@ void clock_check_report(void)
 	       (unsigned)FIELD_GET(RCC_PLL1DIVR_N1, RCC->PLL1DIVR) + 1U,
 	       (unsigned)FIELD_GET(RCC_PLL1DIVR_P1, RCC->PLL1DIVR) + 1U,
 	       (unsigned)RCC->D1CFGR, (unsigned)RCC->D2CFGR);
+	tim5_clock_report();
 	report_frame_timing();
 	if (ref_rc) return;
 	printk("Early Wi-Fi kernel=%u ms TIM2=%u us\n", early_ms, early_us);

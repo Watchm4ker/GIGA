@@ -116,15 +116,41 @@ class Radio(unittest.TestCase):
         self.assertEqual(timer_hz, 240_000_000)
         self.assertEqual(timer_hz // (ref.parent.props["st,prescaler"].to_num() + 1), 1_000_000)
         config = (board.OUT / ".config").read_text().splitlines()
-        for flag in ("CONFIG_CORTEX_M_SYSTICK=y", "CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC=480000000",
+        for flag in ("CONFIG_GIGA_TIM5_CLOCK=y", "CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC=480000000",
                      "CONFIG_SYS_CLOCK_TICKS_PER_SEC=10000", "CONFIG_TICKLESS_KERNEL=y",
-                     "CONFIG_COUNTER_TIMER_STM32=y", "CONFIG_CORTEX_M_DWT=y"):
+                     "CONFIG_TIMER_HAS_64BIT_CYCLE_COUNTER=y", "CONFIG_COUNTER_TIMER_STM32=y",
+                     "CONFIG_CORTEX_M_DWT=y"):
             self.assertIn(flag, config)
+        self.assertNotIn("CONFIG_CORTEX_M_SYSTICK=y", config)
         with (board.OUT / "zephyr.elf").open("rb") as f:
             symbols = ELFFile(f).get_section_by_name(".symtab")
             for name in ("clock_check_report", "clock_check_read", "arch_timing_counter_get",
-                         "counter_stm32_start", "sys_clock_isr"):
+                         "counter_stm32_start", "tim5_clock_init", "tim5_clock_report",
+                         "sys_clock_cycle_get_32", "sys_clock_cycle_get_64", "sys_clock_elapsed"):
                 self.assertTrue(symbols.get_symbol_by_name(name), name)
+            self.assertFalse(symbols.get_symbol_by_name("sys_clock_isr"))
+
+    def test_tim5_interrupt(self):
+        from elftools.elf.elffile import ELFFile
+        sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
+        self.addCleanup(sys.path.pop, 0)
+        from devicetree import dtlib
+        tree = dtlib.DT(str(board.OUT / "zephyr.dts"))
+        timer = tree.get_node("/chosen").props["zephyr,system-timer"].to_path()
+        self.assertIs(timer, tree.label2node["timers5"])
+        self.assertEqual(timer.props["status"].to_string(), "okay")
+        self.assertEqual(timer.props["st,prescaler"].to_num(), 0)
+        self.assertEqual(timer.props["interrupts"].to_nums(), [50, 0])
+        for child in timer.nodes.values():
+            self.assertEqual(child.props["status"].to_string(), "disabled")
+        # Zephyr's generated M7 table stores the argument followed by the
+        # Thumb handler address for each external IRQ, starting at IRQ 0.
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            elf = ELFFile(f)
+            symbols = elf.get_section_by_name(".symtab")
+            handler = symbols.get_symbol_by_name("tim5_isr")[0]["st_value"]
+            table = elf.get_section_by_name("sw_isr_table").data()
+            self.assertEqual(struct.unpack_from("<II", table, 50 * 8), (0, handler))
 
     def test_camera_interrupt(self):
         from elftools.elf.elffile import ELFFile
@@ -133,8 +159,6 @@ class Radio(unittest.TestCase):
         from devicetree import dtlib
         dcmi = dtlib.DT(str(board.OUT / "zephyr.dts")).label2node["dcmi"]
         self.assertEqual(dcmi.props["interrupts"].to_nums(), [78, 4])
-        config = (board.OUT / ".config").read_text().splitlines()
-        self.assertIn("CONFIG_CORTEX_M_SYSTICK_INTERRUPT_PRIORITY=0", config)
         with (board.OUT / "zephyr.elf").open("rb") as f:
             symbols = ELFFile(f).get_section_by_name(".symtab")
             for call in ("HAL_DCMI_Suspend", "HAL_DCMI_Resume"):
@@ -273,7 +297,7 @@ class ClockCheck(unittest.TestCase):
                 probe.clock_interval("Stall", self.sample(10), self.sample(5000, 1))
 
     def test_old_image_and_timer_errors(self):
-        for data, error in (({}, "v8.3"), (dict(tim2_us=0, tim2_rc=-19), "unavailable"),
+        for data, error in (({}, "v8.4"), (dict(tim2_us=0, tim2_rc=-19), "unavailable"),
                             (dict(tim2_us=-1, tim2_rc=0), "Invalid TIM2")):
             with patch.object(probe, "http", return_value=data), self.assertRaisesRegex(ValueError, error):
                 probe.clock_sample("::1")

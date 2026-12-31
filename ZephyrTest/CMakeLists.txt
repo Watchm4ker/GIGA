@@ -2,7 +2,11 @@ cmake_minimum_required(VERSION 3.20.0)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(giga_test)
 target_sources(app PRIVATE src/main.c src/partition.c src/media.c src/storage.c src/network.c
-                           src/clock_check.c)
+                           src/clock_check.c src/tim5_clock.c)
+
+# Reuse the tickless core from the Zephyr revision pinned in west.yml.
+set_property(SOURCE src/tim5_clock.c APPEND PROPERTY INCLUDE_DIRECTORIES
+             "${ZEPHYR_BASE}/drivers/timer")
 
 # WHD embeds the 1DX text as binary and converts only LF to NUL. A Windows
 # checkout can insert CR bytes into the fields and change the RAM placement.
