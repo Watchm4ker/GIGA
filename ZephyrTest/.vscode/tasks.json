@@ -117,6 +117,19 @@
       "problemMatcher": []
     },
     {
+      "label": "GIGA - IRQ test",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "tools/irq_probe.py",
+        "${input:port}"
+      ],
+      "problemMatcher": []
+    },
+    {
       "label": "GIGA - Probe host",
       "type": "process",
       "command": "${workspaceFolder}/../../.venv/bin/python",
@@ -126,6 +139,34 @@
       "args": [
         "tools/probe.py",
         "${input:host}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "GIGA - Diagnose services",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "tools/probe.py",
+        "--diagnose",
+        "${input:ipv4}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "GIGA - Compare clocks",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "tools/probe.py",
+        "--clock",
+        "${input:clockHost}"
       ],
       "problemMatcher": []
     },
@@ -144,6 +185,16 @@
     }
   ],
   "inputs": [
+    {
+      "id": "clockHost",
+      "type": "promptString",
+      "description": "GIGA IPv4 or IPv6 address (include %index for fe80::)"
+    },
+    {
+      "id": "ipv4",
+      "type": "promptString",
+      "description": "Board IPv4 address shown by the n command"
+    },
     {
       "id": "port",
       "type": "promptString",

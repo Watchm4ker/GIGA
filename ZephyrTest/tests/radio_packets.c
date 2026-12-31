@@ -1,7 +1,5 @@
 /* Exercise the application adapter with exact-size synthetic WHD buffers. */
 #include <assert.h>
-#include <stdbool.h>
-#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,30 +17,6 @@ typedef unsigned atomic_t;
 #define ROUND_UP(x, n) (((x) + (n) - 1) / (n) * (n))
 #define __aligned(n) __attribute__((aligned(n)))
 #define atomic_inc(p) (++*(p))
-#define atomic_get(p) (*(p))
-static bool atomic_cas(atomic_t *p, unsigned before, unsigned after)
-{
-	if (*p != before) return false;
-	*p = after;
-	return true;
-}
-#define BUS_HEADER_LEN 12
-#define CONTROL_HEADER 0
-#define CDCF_IOC_SET 2
-#define WLC_SET_WSEC_PMK 268
-#define WSEC_PASSPHRASE 1
-#define WSEC_MAX_PSK_LEN 64
-typedef struct { uint32_t cmd, len, flags, status; } cdc_header_t;
-typedef struct { uint16_t key_len, flags; uint8_t key[65]; } wsec_pmk_t;
-static uint16_t sys_get_le16(const uint8_t *p) { return p[0] | p[1] << 8; }
-static uint32_t sys_get_le32(const uint8_t *p)
-{
-	return sys_get_le16(p) | ((uint32_t)sys_get_le16(p + 2) << 16);
-}
-static bool network_matches_passphrase(const uint8_t *key, size_t len)
-{
-	return len == 9 && !memcmp(key, "test-only", len);
-}
 #define K_MUTEX_DEFINE(name) int name
 #define CONFIG_SD_DATA_TIMEOUT 10000
 #define K_MSEC(n) (n)
@@ -110,55 +84,6 @@ static void check(unsigned n, unsigned expected, unsigned rc)
 	free(payload);
 }
 
-static void check_command(void)
-{
-	/* 98-byte SDPCM frame plus four trailing bytes in the WHD allocation. */
-	uint8_t tx[102] = {98, 0, 0x9d, 0xff, 1, 0, 0, 12, [12] = 12, 1,
-			  [16] = 70, [20] = 2, [28] = 9, 0, 1};
-	memcpy(tx + 32, "test-only", 9);
-	wpa_request = WPA_MATCH;
-	assert(!strcmp(wpa_checks[wpa_request], "match"));
-	wpa_command = WPA_PENDING;
-	for (unsigned n = 0; n < 98; ++n) {
-		uint8_t *short_tx = malloc(n + 1);
-		assert(short_tx);
-		memcpy(short_tx + 1, tx, n);
-		check_wpa_command(short_tx + 1, n);
-		assert(wpa_command == (n < 28 ? WPA_PENDING : WPA_FORMAT));
-		wpa_command = WPA_PENDING;
-		free(short_tx);
-	}
-	tx[5] = 2;
-	check_wpa_command(tx, sizeof(tx));
-	tx[5] = 0;
-	tx[12]++;
-	check_wpa_command(tx, sizeof(tx));
-	assert(wpa_command == WPA_PENDING);
-	tx[12]--;
-	tx[28] = 255;
-	check_wpa_command(tx, sizeof(tx));
-	assert(wpa_command == WPA_FORMAT);
-	tx[28] = 9;
-	for (unsigned i = 32; i < 41; ++i) {
-		wpa_command = WPA_PENDING;
-		tx[i] ^= 1;
-		check_wpa_command(tx, sizeof(tx));
-		assert(wpa_command == WPA_DIFFERENT);
-		tx[i] ^= 1;
-	}
-	wpa_command = WPA_PENDING;
-	payload = tx;
-	length = sizeof(tx);
-	wire_size = 128;
-	function = WLAN_FUNCTION;
-	direction = BUS_WRITE;
-	transfer = SDIO_BLOCK_MODE;
-	result = calls = 0;
-	assert(!send_packet() && calls == 1 && wpa_command == WPA_MATCH);
-	assert(!memcmp(tx + 32, "test-only", 9));
-	for (unsigned i = 0; i < wire_size; ++i) assert(!packet[i]);
-}
-
 int main(void)
 {
 	for (unsigned d = 0; d < 2; ++d) {
@@ -191,5 +116,4 @@ int main(void)
 	payload = NULL;
 	assert(send_packet() == WHD_BADARG);
 	assert(!calls && !packet_lock && padded_errors == 5);
-	check_command();
 }

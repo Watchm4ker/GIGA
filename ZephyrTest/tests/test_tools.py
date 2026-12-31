@@ -11,7 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import board
@@ -155,6 +155,126 @@ class RadioTransport(unittest.TestCase):
 
 @unittest.skipUnless((board.OUT / "zephyr.elf").exists(), "Build firmware first")
 class Radio(unittest.TestCase):
+    def test_reference_timer(self):
+        from elftools.elf.elffile import ELFFile
+        sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
+        self.addCleanup(sys.path.pop, 0)
+        from devicetree import dtlib
+        nodes = dtlib.DT(str(board.OUT / "zephyr.dts")).label2node
+        ref = nodes["clock_ref"]
+        self.assertIs(ref.parent, nodes["timers2"])
+        for label in ("timers1", "pwm1", "timers2", "clock_ref"):
+            self.assertEqual(nodes[label].props["status"].to_string(), "okay")
+        rcc = nodes["rcc"].props
+        pll = nodes["pll"].props
+        hse = pll["clocks"].to_node().props["clock-frequency"].to_num()
+        sysclk = hse * pll["mul-n"].to_num() // pll["div-m"].to_num() // pll["div-p"].to_num()
+        cpu = sysclk // rcc["d1cpre"].to_num()
+        self.assertEqual(cpu, 480_000_000)
+        self.assertEqual(rcc["d2ppre1"].to_num(), 2)
+        timer_hz = cpu // rcc["hpre"].to_num()  # APB1 /2 doubles back for TIM2
+        self.assertEqual(timer_hz, 240_000_000)
+        self.assertEqual(timer_hz // (ref.parent.props["st,prescaler"].to_num() + 1), 1_000_000)
+        config = (board.OUT / ".config").read_text().splitlines()
+        for flag in ("CONFIG_GIGA_TIM5_CLOCK=y", "CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC=480000000",
+                     "CONFIG_SYS_CLOCK_TICKS_PER_SEC=10000", "CONFIG_TICKLESS_KERNEL=y",
+                     "CONFIG_TIMER_HAS_64BIT_CYCLE_COUNTER=y", "CONFIG_COUNTER_TIMER_STM32=y",
+                     "CONFIG_CORTEX_M_DWT=y"):
+            self.assertIn(flag, config)
+        self.assertNotIn("CONFIG_CORTEX_M_SYSTICK=y", config)
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            symbols = ELFFile(f).get_section_by_name(".symtab")
+            for name in ("clock_check_report", "clock_check_read", "arch_timing_counter_get",
+                         "counter_stm32_start", "tim5_clock_init", "tim5_clock_report",
+                         "sys_clock_cycle_get_32", "sys_clock_cycle_get_64", "sys_clock_elapsed"):
+                self.assertTrue(symbols.get_symbol_by_name(name), name)
+            self.assertFalse(symbols.get_symbol_by_name("sys_clock_isr"))
+
+    def test_tim5_interrupt(self):
+        from elftools.elf.elffile import ELFFile
+        sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
+        self.addCleanup(sys.path.pop, 0)
+        from devicetree import dtlib
+        tree = dtlib.DT(str(board.OUT / "zephyr.dts"))
+        timer = tree.get_node("/chosen").props["zephyr,system-timer"].to_path()
+        self.assertIs(timer, tree.label2node["timers5"])
+        self.assertEqual(timer.props["status"].to_string(), "okay")
+        self.assertEqual(timer.props["st,prescaler"].to_num(), 0)
+        self.assertEqual(timer.props["interrupts"].to_nums(), [50, 0])
+        for child in timer.nodes.values():
+            self.assertEqual(child.props["status"].to_string(), "disabled")
+        # Zephyr's generated M7 table stores the argument followed by the
+        # Thumb handler address for each external IRQ, starting at IRQ 0.
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            elf = ELFFile(f)
+            symbols = elf.get_section_by_name(".symtab")
+            handler = symbols.get_symbol_by_name("tim5_isr")[0]["st_value"]
+            table = elf.get_section_by_name("sw_isr_table").data()
+            self.assertEqual(struct.unpack_from("<II", table, 50 * 8), (0, handler))
+
+    def test_camera_interrupt(self):
+        from elftools.elf.elffile import ELFFile
+        sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
+        self.addCleanup(sys.path.pop, 0)
+        from devicetree import dtlib
+        dcmi = dtlib.DT(str(board.OUT / "zephyr.dts")).label2node["dcmi"]
+        self.assertEqual(dcmi.props["interrupts"].to_nums(), [78, 4])
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            symbols = ELFFile(f).get_section_by_name(".symtab")
+            for call in ("HAL_DCMI_Suspend", "HAL_DCMI_Resume"):
+                for name in (call, "__wrap_" + call):
+                    self.assertTrue(symbols.get_symbol_by_name(name), name)
+
+    def test_camera_dma(self):
+        from elftools.elf.elffile import ELFFile
+        sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
+        self.addCleanup(sys.path.pop, 0)
+        from devicetree import dtlib
+        nodes = dtlib.DT(str(board.OUT / "zephyr.dts")).label2node
+        phandle, channel, slot, _, _ = struct.unpack(">5I", nodes["dcmi"].props["dmas"].value)
+        self.assertEqual(phandle, nodes["dma2"].props["phandle"].to_num())
+        self.assertEqual((channel, slot), (1, 75))
+        irqs = nodes["dma2"].props["interrupts"].to_nums()
+        self.assertEqual(irqs[::2], [56, 57, 58, 59, 60, 68, 69, 70])
+        self.assertEqual(irqs[1::2], [4] + [0] * 7)
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            elf = ELFFile(f)
+            symbols = elf.get_section_by_name(".symtab")
+            table = elf.get_section_by_name("sw_isr_table").data()
+            for irq, name in ((56, "dma_stm32_irq_1_0"), (78, "stm32_dcmi_isr")):
+                handler = symbols.get_symbol_by_name(name)[0]["st_value"]
+                self.assertEqual(struct.unpack_from("<I", table, irq * 8 + 4)[0], handler)
+            for name in ("HAL_DCMI_ErrorCallback", "HAL_DCMI_FrameEventCallback",
+                         "giga_dcmi_frame", "camera_dma_poll"):
+                self.assertEqual(symbols.get_symbol_by_name(name)[0]["st_info"]["bind"],
+                                 "STB_GLOBAL", name)
+            self.assertFalse(symbols.get_symbol_by_name("giga_dcmi_sync_error"))
+            for name, low, high in (("camera_dma_frame", 0x24000000, 0x24080000),
+                                    ("queued_frame", 0xC0000000, 0xC0800000)):
+                buffer = symbols.get_symbol_by_name(name)[0]
+                self.assertEqual(buffer["st_size"], 320 * 240 * 2)
+                self.assertEqual(buffer["st_value"] % 32, 0)
+                self.assertGreaterEqual(buffer["st_value"], low)
+                self.assertLessEqual(buffer["st_value"] + buffer["st_size"], high)
+
+    def test_network_services(self):
+        from elftools.elf.elffile import ELFFile
+        config = dict(line.split("=", 1) for line in (board.OUT / ".config").read_text().splitlines()
+                      if line.startswith("CONFIG_"))
+        self.assertGreaterEqual(int(config["CONFIG_ZVFS_POLL_MAX"]), 4)
+        self.assertEqual(config["CONFIG_MDNS_RESPONDER_IFACE_LIST"], '""')
+        for key in ("MDNS_RESPONDER_RUNTIME_IFACE_CONTROL", "MDNS_RESPONDER_IFACE_POLICY_ALLOWLIST",
+                    "MDNS_RESPONDER_DNS_SD", "NET_STATISTICS_DNS", "NET_STATISTICS_PER_INTERFACE"):
+            self.assertEqual(config["CONFIG_" + key], "y")
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            symbols = ELFFile(f).get_section_by_name(".symtab")
+            def address(name):
+                return symbols.get_symbol_by_name(name)[0]["st_value"]
+            self.assertLessEqual(address("_dns_sd_rec_list_start"), address("giga_http"))
+            self.assertLess(address("giga_http"), address("_dns_sd_rec_list_end"))
+            if symbols.get_symbol_by_name("poll_errors"):
+                self.assertTrue(symbols.get_symbol_by_name("mdns_responder_enable_iface"))
+
     def test_sdio_clock(self):
         sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
         self.addCleanup(sys.path.pop, 0)
@@ -194,7 +314,7 @@ class Radio(unittest.TestCase):
             size = symbols.get_symbol_by_name("wifi_nvram_image_size")[0]["st_value"]
             start = symbols.get_symbol_by_name("wifi_nvram_image_data")[0]["st_value"] - board.START
         image = (board.OUT / "zephyr.bin").read_bytes()
-        for label in (b"GIGA radio v9", b"WPA2 vs build", b"End n", b"Heartbeat %s", b"Errors by phase",
+        for label in (b"GIGA radio v8", b"End n", b"Heartbeat %s", b"Errors by phase",
                       b"Join mode=", b"Join #"):
             self.assertTrue(label in image, label)
         nvram = (board.ROOT / "modules/hal/infineon/whd-expansion/WHD/COMPONENT_WIFI5/resources"
@@ -242,7 +362,94 @@ class USBHost(unittest.TestCase):
             self.assertTrue(struct.pack("<I", hook | 1) in image[start:start + table["st_size"]])
 
 
+class ClockCheck(unittest.TestCase):
+    def sample(self, sec, requests=0, kernel=1, tim2=1, latency=0.002):
+        report = dict(uptime_ms=int(sec * kernel * 1000), http=requests,
+                      tim2_us=int(sec * tim2 * 1e6) % 2**32, tim2_rc=0, frames=int(sec * 7))
+        return sec - latency / 2, report, sec + latency / 2
+
+    def test_comparison(self):
+        with patch("builtins.print"):
+            def check(**kwargs):
+                return probe.clock_interval("Test", self.sample(0), self.sample(10, 1, **kwargs))
+            self.assertIsNone(check())
+            self.assertIn("kernel outside", check(kernel=0.502))
+            self.assertIn("kernel, TIM2 outside", check(kernel=0.5, tim2=0.5))
+            self.assertIn("TIM2 outside", check(tim2=0))
+            self.assertIn("inconclusive", check(latency=2))
+            # The two endpoint requests account for this difference.
+            self.assertIsNone(check(kernel=0.97, latency=0.4))
+
+    def test_wrap_and_restart(self):
+        with patch("builtins.print"):
+            self.assertIsNone(probe.clock_interval("Wrap", self.sample(4293), self.sample(4303, 1)))
+            with self.assertRaisesRegex(ValueError, "restarted"):
+                probe.clock_interval("Reset", self.sample(10, 4), self.sample(20, 1))
+            with self.assertRaisesRegex(ValueError, "suspended"):
+                probe.clock_interval("Stall", self.sample(10), self.sample(5000, 1))
+
+    def test_old_image_and_timer_errors(self):
+        for data, error in (({}, "v8.6"), (dict(tim2_us=0, tim2_rc=-19), "unavailable"),
+                            (dict(tim2_us=-1, tim2_rc=0), "Invalid TIM2")):
+            with patch.object(probe, "http", return_value=data), self.assertRaisesRegex(ValueError, error):
+                probe.clock_sample("::1")
+
+    def test_stalled_preview(self):
+        with patch("builtins.print") as output:
+            first, last = self.sample(10), self.sample(20, 1)
+            self.assertIsNone(probe.clock_interval("Quiet", first, last))
+            self.assertIn("fps=7.00", output.call_args.args[0])
+            last[1]["frames"] = first[1]["frames"]
+            self.assertIn("no preview progress", probe.clock_interval("Loaded", first, last))
+
+    def test_loaded_interval_still_runs_on_skew(self):
+        samples = [self.sample(i, n, kernel=0.5) for n, i in enumerate((0, 10, 24))]
+        with patch.object(probe, "clock_sample", side_effect=samples), \
+             patch.object(probe.time, "sleep"), patch.object(probe, "exercise") as load, \
+             patch("builtins.print"), self.assertRaisesRegex(ValueError, "Quiet kernel.*Loaded kernel"):
+            probe.check_clocks("::1", 20)
+        load.assert_called_once_with("::1", 20, verbose=False)
+
+    def test_clock_cli(self):
+        with patch.object(sys, "argv", ["probe.py", "--clock", "fe80::1%13"]), \
+             patch.object(probe, "check_clocks") as check:
+            probe.main()
+        check.assert_called_once_with("fe80::1%13", 20)
+
+
 class Network(unittest.TestCase):
+    def test_diagnostics_continue(self):
+        address = "192.0.2.42"
+        with patch.object(probe, "http", side_effect=TimeoutError("timed out")), \
+             patch.object(probe, "coap", return_value={"coap": 1}) as udp, \
+             patch.object(probe, "discover", side_effect=ValueError("No PTR")) as dns, \
+             patch("builtins.print") as output:
+            with self.assertRaisesRegex(SystemExit, "HTTP TCP/80, DNS-SD"):
+                probe.diagnose(address)
+            udp.assert_called_once_with(address)
+            dns.assert_called_once_with(address)
+            self.assertTrue(any("CoAP UDP/5683 PASS" in str(c) for c in output.call_args_list))
+
+    def test_discovery_uses_selected_lan(self):
+        import zeroconf
+        address = "192.0.2.42"
+        info = MagicMock(port=80, server="giga-test.local.")
+        info.parsed_addresses.return_value = [address]
+        with patch.object(probe.socket, "socket") as route, \
+             patch.object(zeroconf, "Zeroconf") as zc, \
+             patch.object(zeroconf, "ServiceBrowser") as browser:
+            route.return_value.__enter__.return_value.getsockname.return_value = ("192.0.2.2", 32000)
+            zc.return_value.__enter__.return_value.get_service_info.return_value = info
+            def announce(client, service, handlers):
+                handlers[0](client, service, "GIGA-Test." + service, zeroconf.ServiceStateChange.Added)
+                return MagicMock()
+            browser.side_effect = announce
+            self.assertEqual(probe.discover(address), address)
+            self.assertEqual(zc.call_args.kwargs["interfaces"], ["192.0.2.2"])
+            info.parsed_addresses.return_value = ["192.0.2.99"]
+            with self.assertRaisesRegex(ValueError, "different board"):
+                probe.discover(address)
+
     def test_bad_counter(self):
         with patch.object(probe, "http", return_value={"uptime_ms": 1, "http": 0}), \
              patch.object(probe, "coap", return_value={"uptime_ms": 2, "http": 0}):

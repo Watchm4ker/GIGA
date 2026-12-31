@@ -4,7 +4,7 @@ Start here for a new **native Windows x64** workspace. The application runs on t
 
 The first milestone is a moving cyan bar and a reply to the serial command `i`. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
 
-**Bench status** — USB-A v3 passed file and camera BMP readback on GPT exFAT. Radio v8 associated with a mesh node and timed out waiting for WPA2 message 3. SDIO reported zero errors. Start with the [local Wi-Fi check](#v9-check-the-wpa2-passphrase-path) before changing any access point settings. See the [validation notes](VALIDATION.md) for hardware results.
+**Camera DMA test v8.6** builds on [v8.5](https://github.com/Watchm4ker/GIGA/commit/79f9800c512979d2c6773d597fe31bf276e08b7a). The [GIGA test](VALIDATION.md#observed-on-the-giga-with-v85) caught the camera DMA interrupt waiting for capture to stop. This branch moves recovery into the main loop and puts the active frame in internal RAM. [Update the build](#updating-an-existing-workspace), then [run the 20-second IRQ test](#9-measure-interrupt-delays) to check both timer latency and camera errors.
 
 ## 1. Install the Windows tools
 
@@ -38,7 +38,7 @@ Use a **new, empty** directory. Keep the checkout name `GIGA`. These commands us
 ```powershell
 New-Item -ItemType Directory -Path C:\z
 Set-Location C:\z
-git clone https://github.com/Watchm4ker/GIGA.git GIGA
+git clone --branch zephyr-v8-camera-dma https://github.com/Watchm4ker/GIGA.git GIGA
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py setup
 ```
@@ -130,7 +130,7 @@ If dfu-util reports a failure **after** `Submitting leave request`, the board ma
 
 ## 6. Run the bench checks
 
-Wi-Fi scans before joining. The board selects the strongest eligible mesh node for this boot. The application gives the network worker up to 12 seconds before starting the panel, touch, camera and USB-A host. The screen can remain blank during this interval. Startup messages can precede the serial monitor. The five-second heartbeat is off by default. After the preview starts, type `i` for one status line or `n` for the network report. No Enter key is required.
+Wi-Fi scans before joining. V8 selects the strongest eligible mesh node for this boot. The application gives the network worker up to 12 seconds before starting the panel, touch, camera and USB-A host. The screen can remain blank during this interval. Startup messages can precede the serial monitor. The five-second heartbeat is off by default. After the preview starts, type `i` for one status line or `n` for the network report. No Enter key is required.
 
 | Check | Expected result |
 | --- | --- |
@@ -140,6 +140,8 @@ Wi-Fi scans before joining. The board selects the strongest eligible mesh node f
 | `h` | Toggle the five-second serial heartbeat. The reply confirms on or off. Reset returns to quiet mode. The display animation and capture run in either mode. |
 | Touch | Tap the corners and centre. Look for a magenta marker and changing serial coordinates. The live preview can redraw over a marker. Touch never writes to storage. |
 | Camera | Cover and uncover the lens. The centre preview changes, `frames` advances and `i` says `live`. The GC2145 uses I²C address `0x3C` and 320 × 240 RGB565, high byte first. Use `b` to toggle byte order if colours are wrong. |
+| `j` | Check camera recovery and timer latency over two ten-second intervals, one with TIM7 off and one with sampling enabled. See [section 9](#9-measure-interrupt-delays). |
+| `t` | Report clocks, timer interrupt delays, camera timings and the startup and awake checks. This starts a fresh TIM5 delay measurement. See [section 8](#8-compare-the-clocks). |
 | `n` | Wait for `End n`. With credentials, look for `up=0 scan=0`, at least one match, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. A dash means no preferred address yet. `-115` means pending or unattempted. A second report is read-only. Reset to retry a failed join. |
 | `u` | Insert a backed-up **exFAT** test drive in USB-A. Wait for `detected` and send `u`. Look for `Read-only OK GPT exFAT`, `Read-only OK MBR exFAT` or `Read-only OK unpartitioned exFAT`, followed by the sector and cluster sizes. FAT32 still works with the same commands. |
 | `w` | Optional write test independent of the camera. A new `GIGA000.TST` or the next free name is created. Wait for `Readback OK` and CRC32. |
@@ -167,25 +169,28 @@ A successful `u` verifies the layout and a root-directory read. A save can still
 - Record the complete `USB-A` lines including `READ10` or `WRITE10`, logical block number, phase (command, data or status), file operation and elapsed milliseconds. The firmware does not automatically retry an uncertain write.
 - The [pinned TinyUSB 0.20.0 host driver](https://github.com/hathach/tinyusb/blob/3af1bec1a9161ee8dec29487831f7ac7ade9e189/src/portable/synopsys/dwc2/hcd_dwc2.c#L885-L918) samples transmit FIFO space once before queuing multiple packets. The v3 build requests internal DMA on USB-A to bypass this loop, limits each write command to one logical sector and checks each transfer phase. The command deadlines are 4 seconds for reads and 10 seconds for writes. The earlier log cannot establish which phase stalled.
 
-### Updating after a radio or storage failure
+### Updating an existing workspace
 
 Keep the local credentials header and existing SDK. If `n` reported `No Wi-Fi interface` or `AIROC=-11` with `wifi=0`, the scan and join have not run. The v2 result `stage=whd-on WHD=0xffffff8c` together with `last=CMD53/-116` identifies a timeout waiting for [SDIO transfer completion](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1646-L1661). The two numbers encode the same error. Keep the mesh settings unchanged.
 
-For a workspace at `N:\Zephyr`, close the monitor and update the firmware from PowerShell.
+For an existing workspace at `N:\Zephyr`, close the monitor and keep your working ignored `ZephyrTest\arduino_secrets.h`. Fetch and switch to the interrupt test branch the first time. If already on that branch, use `git -C .\GIGA pull --ff-only` instead. No west update or new library is required.
 
 ```powershell
 Set-Location N:\Zephyr
-git -C .\GIGA pull --ff-only
+git -C .\GIGA fetch origin
+git -C .\GIGA switch --track origin/zephyr-v8-camera-dma
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py clean-build
 ```
 
 Check the `GIGA 1DX NVRAM` build line for `embedded=634 bytes`. With Windows line endings you may see `input=674`. The build removes the extra carriage returns from a private build copy. No Git settings or west module files need changing.
 
-After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. Leave USB-A empty for this radio check. Once the preview starts, type `n` and save the report through `End n`. If the join is pending, wait 10 seconds and send `n` again. A reset starts a new scan. Startup diagnostics work even on an offline build. If the v9 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
+After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7. Leave the monitor closed for the [IRQ test](#9-measure-interrupt-delays). For clock testing, continue at [section 8](#8-compare-the-clocks). For a radio-only check, leave USB-A empty. Once the preview starts, type `n` and save the report through `End n`. If the join is pending, wait 10 seconds and send `n` again. A reset starts a new scan. Startup diagnostics work even on an offline build. If the v8 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
 
 | Report | What to check |
 | --- | --- |
-| `GIGA radio v9` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
+| `Services v8.1` | On a connected board, `polls` should advance while `errors=0 last_errno=0`. `accepted` counts TCP accepts. `datagrams` counts UDP receives on the CoAP sockets. Compare these with the successful `HTTP` and `CoAP` reply counters. |
+| `mDNS` | Look for `enable=0 joined4=1 joined6=1`. These show the runtime enable result and local group memberships. `DNS rx`, `tx` and `drop` are cumulative interface DNS statistics, including other LAN queries. |
+| `GIGA radio v8` | `SDMMC1=0 AIROC=0` means the SDIO controller and radio driver initialized. A positive `iface` is the registered interface index. `wifi=1` means Zephyr recognizes a ready Wi-Fi interface. Association is reported separately by `link`. |
 | `Startup` | Last recorded stage of power-up, card detection, function setup, block size or Wi-Fi Host Driver (WHD) startup. If `AIROC=-11`, use `stage`, `function`, `rc` and the hexadecimal `WHD` result to narrow down the failure. `function=-1` means no specific SDIO function applies. |
 | `SDMMC1 polling` | Check the negotiated bus width (normally 4), WHD chip ID (expected 43430 on a 1DX) and number of 32-bit FIFO reads. A chip ID of zero can mean startup stopped before the firmware request. |
 | `FIFO word count` | Appears if the driver returned success but read a different number of words than requested. The application stops that transfer with an I/O error. |
@@ -194,7 +199,6 @@ After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader)
 | `FW blocks` | Expect `phase=done verified=421376/421376`. This checks 823 complete 512-byte blocks against the embedded image. On a mismatch, the verified count is the first differing offset. On a read error it is the start of the failed block. |
 | `NVRAM CMD53/4` | Expect `phase=done verified=634/634 rc=0x00000000`. If all three checks pass with `wifi=0`, the next step is to trace the rest of WHD startup. |
 | `WHD scan-start` and `join` | These are the original Infineon return codes. Scan start success (`0x00000000`) means the request was accepted. Check `Wi-Fi scan` for completion. If Zephyr reports `join=-11`, capture the WHD join code, `pending` or `not-started`. |
-| `WPA2 vs build` | The join request and outgoing passphrase command are compared separately with the compiled value. See [the WPA2 check](#v9-check-the-wpa2-passphrase-path). |
 | `Join mode` | `specific` uses the selected BSSID and channel. `ssid` uses the standard join. `candidates` counts eligible scan records. Channel, RSSI in dBm and advertised WHD security flags describe the strongest candidate. `ms` measures the join call, including any driver timeout. |
 | `Join #` | The last 12 events appear in time order. Each line includes milliseconds from the start of the join, the event, WHD status and reason, and the driver's join flags after processing the event. |
 | `F2 padded` | Counts WLAN reads and writes that needed a final partial block. `errors` counts failed padded calls. `WHD reads` separates successful reads (including credit updates), empty or invalid headers (`tag`), SDIO receive failures and other WHD failures. |
@@ -205,32 +209,6 @@ After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader)
 | `Wi-Fi` | `up` reports interface activation, `scan` reports discovery and `join` reports association. `seen` counts scan result events and `matches` counts those with the configured SSID. Check `link` for current association. If `wifi=0` the worker stops before scanning. Save the whole `n` output for troubleshooting. Leave the secrets file and firmware binary private. |
 
 Capture the **whole** `n` report. `not-started` means that stage was never reached. `range` rejects an invalid transfer before any write. `write` and `read` identify the failed operation. `mismatch` means data differed and `padding` means only the alignment bytes differed. For the two `CMD53/4` tests, `verified` counts matching payload bytes, `first-bad` starts at zero within the region and `mismatches` includes padding. On a mismatch, `match-last-write` counts words equal to the final padded write and `zero` counts all-zero words. No radio payload is logged.
-
-### V9 check the WPA2 passphrase path
-
-The v8 board reached `ASSOC` and `LINK_UP`, then reported `WAIT_M3 reason=527` and a deauthentication. The initial association succeeded. The WPA2 four-way handshake did not finish. [Infineon's WHD reference](https://infineon.github.io/wifi-host-driver/html/whd__types_8h.html) lists a different passphrase as one possible reason for an M3 timeout. [WHD issue 18](https://github.com/Infineon/wifi-host-driver/issues/18) includes the same `0x290` state after deauthentication. Keep the network configuration unchanged for the first comparison.
-
-**Before flashing**, run **GIGA - Compare Wi-Fi headers** in VS Code or use PowerShell. No board connection is needed.
-
-```powershell
-Set-Location N:\Zephyr
-git -C .\GIGA pull --ff-only
-.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py check-wifi
-```
-
-The check compares `ZephyrTest\arduino_secrets.h` with the first local header it finds in `GigaCamera` or `MeshProbe`, in that order. It names the chosen sketch. If the working sketch is in a different checkout, supply its **trusted header path** as the last argument. Replace the example path with the real one. Never enter credentials on the command line.
-
-```powershell
-.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py check-wifi "C:\Arduino\GigaCamera\arduino_secrets.h"
-```
-
-The checker uses the Zephyr SDK to compare the two C string definitions after interpreting escapes. It suppresses compiler diagnostics, does not modify either file and does not contact the network. It does not inspect an older flashed image. The reference must contain the same `SECRET_SSID` and `SECRET_PASS` definitions used by the working sketch. If either value differs, correct just that definition in the ignored ZephyrTest header. If neither reference file is available, verify the local definitions privately against the current network configuration.
-
-**After checking**, run `.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py clean-build`, [flash the M7](#5-install-with-the-arduino-dfu-bootloader) and send `n` once the preview starts. Read the `WPA2 vs build` line together with the join events.
-
-- `request=match` means AIROC passed WHD the same passphrase bytes compiled into the app. `command=match` means the same bytes were in the outgoing [WHD passphrase command](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/src/whd_wifi_api.c#L658-L686) immediately before the SDIO write. Neither comparison verifies the access point's configuration or the radio's receipt.
-- `different` identifies a discrepancy at the indicated step. `format` means the outgoing command layout failed validation. `unseen` means the check never saw the expected command. If `pending`, wait ten seconds and send `n` again.
-- Success requires `join=0 link=1`. If both checks match and `WAIT_M3` repeats, check the access point's connection log for this attempt. A separate test with a trusted 2.4 GHz WPA2-Personal hotspot can help isolate the mesh. Keep WPA2 enabled, restore the original local header after the test and rebuild.
 
 ### V8 Wi-Fi join
 
@@ -271,6 +249,31 @@ Both clock rates divide evenly from the GIGA's 240 MHz PLL1Q clock. The pinned [
 
 ## 7. Verify networking from Windows
 
+In v8, four successful binds gave `listeners=4/4`. Zephyr's [poll limit](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/lib/os/zvfs/Kconfig#L77-L84) defaulted to three entries. Each native socket requesting input [needs one entry](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/subsys/net/lib/sockets/sockets_inet.c#L2039-L2054). The fourth socket made each poll fail with `ENOMEM` and the application silently retried. ICMP echo continued to work in the IP stack. V8.1 raises the limit to eight, checks it at compile time and reports polling errors.
+
+The mDNS responder uses a separate Zephyr socket service. V8.1 enables it on the Wi-Fi interface after association, HTTP bind and the bounded address wait. It reserves additional multicast memberships. This is an independent test of the missing PTR record.
+
+### Quick check
+
+Run `n`, wait for `End n` and note the service counters. In VS Code choose **GIGA - Diagnose services** and enter the IPv4 address shown by `n`. Alternatively, from the workspace root run the following with the board's current IPv4 address.
+
+```powershell
+Set-Location N:\Zephyr
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\probe.py --diagnose 192.0.2.42
+```
+
+The diagnostic runs HTTP and CoAP once each, then browses for DNS-SD on the PC interface Windows uses to reach the board. It checks the advertised address against the target. It attempts all three checks even after a timeout. Send `n` again.
+
+| Observation | Next check |
+| --- | --- |
+| `polls` stays fixed or `errors` increases | Capture `Services v8.1` and `last_errno`. Check that the board is still connected. |
+| `accepted` or `datagrams` increases but the matching reply counter stays fixed | Check which protocol failed and save the probe output. |
+| Direct checks pass but the PTR is missing | Confirm the displayed PC interface and `joined4=1`. Compare DNS counts before and after the test. |
+| No DNS activity | Check the selected LAN adapter and multicast delivery to the GIGA. |
+| DNS replies leave the stack but the PC sees no matching instance | Check return multicast delivery, the Windows private-network permissions for Python and the advertised address. Background traffic can also increment the counters. |
+
+### Sustained tests
+
 Keep the serial console open. In a **second** VS Code PowerShell terminal at `C:\z\GIGA\ZephyrTest`, start with the actual IPv4 address from `n`. The addresses below are examples. The host and board must be on the same LAN, with peer traffic allowed.
 
 ```powershell
@@ -286,13 +289,88 @@ Use the **PC's** connected LAN interface index after `%`, alongside the board's 
 
 **GIGA - Probe host** runs the address test. **GIGA - Discover and probe** checks DNS-SD over IPv4 for `giga-test._http._tcp.local.`, verifies the advertised host and port, then tests the discovered address. The hostname test uses Windows name resolution. If numeric requests succeed while discovery fails, check Windows private-network firewall permissions for Python, multicast forwarding on the mesh and client isolation.
 
-Each run makes five fresh HTTP `GET /` requests on TCP 80 and five confirmable CoAP `GET /status` requests on UDP 5683. Expect JSON and a final `PASS`. The helper checks uptime, request counters and CoAP message IDs and tokens. You can also open [the status page](http://giga-test.local/) repeatedly. To reproduce a heavier workload, run the following while moving the camera, tapping the panel and saving one snapshot.
+By default each sustained test makes five fresh HTTP `GET /` requests on TCP 80 and five confirmable CoAP `GET /status` requests on UDP 5683. Expect JSON and a final `PASS`. The helper checks uptime, request counters and CoAP message IDs and tokens. You can also open [the status page](http://giga-test.local/) repeatedly. To reproduce a heavier workload, run the following while moving the camera, tapping the panel and saving one snapshot.
 
 ```powershell
 & $python .\tools\probe.py 192.0.2.42 --rounds 30
 ```
 
 The board passes the combined check when the square keeps moving, the preview stays live, `i` responds and HTTP/CoAP counts advance, the probe finishes and the saved image reads back correctly. Record the first failing step, the `i` and `n` reports and any USB error. Redact addresses if sharing publicly. Never share the secrets header or compiled image.
+
+## 8. Compare the clocks
+
+1. Wait for a live preview. Send `t` once over USB-C. Save all lines from `Clock v8.6` through `Awake`. Look for `TIM5 Hz=240000000`, `TIM2=1000000 Hz rc=0` and `IRQ preempt TIM5=2 DCMI=6`. The radio and service banners still say v8 and v8.1.
+2. Send `n` for the current address. Use **GIGA - Compare clocks** or the command below with the board's numeric IPv4 or IPv6 address. For link-local IPv6, include the Windows LAN interface index after `%`.
+3. Keep the preview running. The PC waits 10 seconds between samples, then sends 20 HTTP/CoAP pairs. Leave storage idle for this first comparison.
+4. Send `t` again immediately after the probe, even on failure. Save the second report and the PC's `Quiet` and `Loaded` lines. Each `t` starts fresh TIM5 and camera fault intervals. The second report covers the time since the first `t`, including any pause before or after the probe. Leave the `j` test for a separate run.
+
+```powershell
+Set-Location N:\Zephyr
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\probe.py --clock 192.0.2.42
+```
+
+**Pass criteria.** Expect both kernel and TIM2 near `1.000x` in each interval, all network requests answered and a moving preview. The probe measures frames per PC second. The v8.4 baseline was 8.28 fps quiet and 8.25 fps loaded. Repeat with `--rounds 60` and the [storage checks](#6-run-the-bench-checks) once the initial test passes.
+
+| Observation | What to check |
+| --- | --- |
+| `irqs` is nonzero in the second TIM5 report | The timer delivered compare interrupts. `late_1ms` counts those serviced at least 1 ms late. `peak_late_us` is the largest delay from the programmed compare value to service. `mean_late_us` averages only the delays of 1 ms or more. The counters exclude superseded alarms. |
+| Both clocks agree with the PC but `peak_late_us` is large | Uptime can be correct while a timeout still fires late. Record the peak and repeat with storage idle. |
+| Only the kernel drifts | Keep both reports. Compare `Early Wi-Fi` and `Awake` with the intervals during preview. Check the TIM5 rate, priority and ownership. |
+| Both clocks drift together | Check the shared timer clock source and the PC timing bounds. The two timers share APB1. |
+| A mismatch only under load | Repeat without USB transfers and compare delays and frame rates. |
+
+The PC bounds each board reading between sending a request and receiving the reply. `+/-` is half the resulting range. The probe allows 2% plus 2 ms beyond those bounds. More than 5% uncertainty or no preview progress makes the interval inconclusive. Repeat if the board resets or the 32-bit uptime in milliseconds wraps.
+
+### How the test keeps time
+
+The M7 still runs at 480 MHz. With APB1 divided by two, the [H7 timer clock](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/clock_control/clock_stm32_ll_h7.c#L744-L756) is 240 MHz. TIM1 supplies the camera PWM. Reserve TIM2 and TIM5 on both cores. Neither needs a pin.
+
+- [TIM5](src/tim5_clock.c) counts continuously at 240 MHz. Channel 1 sets the next deadline. Zephyr's [generic timer core](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/timer/system_timer_generic.h) uses the difference between counts to calculate elapsed ticks, including when service is late. At 10,000 ticks/s each tick spans 24,000 counts. The counter wraps every 17.90 s. Zephyr schedules a wakeup at least every 8.95 s even during long sleeps. A debugger halt spanning a full rollover can invalidate the test.
+- The Zephyr cycle APIs express a TIM5 count in two 480 MHz CPU cycles. Uptime and deadlines use the actual timer counts. Neither the JSON responses nor the probe adjust elapsed times.
+- TIM2 counts separately at 1 MHz with prescaler 239. The probe handles a single wrap and rejects intervals of 71.6 minutes or more. The PC supplies the independent time reference.
+- `Early Wi-Fi` compares the startup wait before peripheral initialization. `Awake` compares DWT and kernel cycles against TIM2 for a nominal 10 ms busy wait. Expect approximately 480 cycles per microsecond for both. A zero DWT result is inconclusive.
+- `IRQ` shows the actual preemption priorities. Lower numbers run first. `DCMI` averages successful [suspend to resume](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/video/video_stm32_dcmi.c#L91-L133) intervals since boot. Compare `mean_us` from TIM2 with `kernel_us`. `suspend_us` is the mean time in suspend, `peak_us` the longest total interval and `errors` the skipped pairs. A callback may run without a free frame buffer.
+
+This test uses the pinned Zephyr 4.5.1 timer implementation header. Recheck the driver when updating west. To restore the tested v8.4 firmware, switch to `zephyr-v8-tim5`, run `clean-build` and flash the M7 again. If the application cannot start, double-tap RST to return to the Arduino DFU bootloader.
+
+## 9. Measure interrupt delays
+
+The `j` command runs locally over USB-C. It works offline. Leave the preview running and keep USB-A in the same state as the clock test. Leave the heartbeat off and skip network probes, saves and touch input during the first run.
+
+1. Flash v8.6. Wait for a moving picture. Close the serial monitor with **Ctrl+]**. If the preview stays blank, send `i` and `t` in the monitor and save both reports.
+2. Run **Terminal → Run Task → GIGA - IRQ test**. Enter the running board's COM port. The task sends `j` and reads the results automatically. Alternatively use PowerShell from the workspace root with your COM port.
+
+```powershell
+Set-Location N:\Zephyr
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\irq_probe.py COM7
+```
+
+3. Save the output from `IRQ test v8.6` through `End j`. The two intervals take about 20 seconds total. The regular serial monitor also accepts a single `j` and prints the raw report. Use one method per run. Each interval starts fresh timing and fault counters. Wait for `End j` before sending `t` or running a second test.
+
+**First check both intervals.** Look for advancing frames, `target=AXI`, `faults=0`, `waiting=0`, `rc=0` and no repeat of the 122 ms TIM5 delays. If the timer improves but faults continue, keep the complete report. Recovery may be working while frames are still being lost. If both intervals are clean, repeat [the network clock test](#8-compare-the-clocks) with the preview running.
+
+The [host tool](tools/irq_probe.py) reads the local `build/zephyr/zephyr.elf` and labels the sampled instruction addresses. Use the exact build that was flashed. It skips function lookup if the interrupt handler address or code boundary differs. Matching those addresses is a sanity check only. Keep the secrets header, binary and ELF private.
+
+| Report | Interpretation |
+| --- | --- |
+| `Baseline` and `Sampled` | Elapsed milliseconds, preview progress and TIM5 delays in each window. TIM7 is off during the baseline. Check if enabling it changes either the delays or frame rate. |
+| `Camera DMA` | `target=AXI` confirms the DMA destination register matches the internal frame. `faults` counts error callbacks. `overrun` and `sync` count DCMI flags. `TE`, `FE` and `DME` count DMA transfer, FIFO and direct-mode errors. Flags can overlap. `discarded` counts frame callbacks rejected during error handling. |
+| `Recovery` | `restarts` counts successful restarts. `peak_ms` measures elapsed time to observe capture stopped, including the main loop polling interval. `waiting=1` means a stop is pending. Fault and restart can fall in different intervals. A negative `rc` leaves the camera offline until reset. Capture the report before resetting. |
+| `total`, `last_dcmi`, `last_dma`, `remaining` | Faults since boot, the last two HAL error masks and DMA words remaining at the last fault. These survive `j` and `t`. A DCMI DMA flag can follow an abort on overrun. Check the separate DMA flags. |
+| `IRQ priorities` | Expect TIM7 = 0, TIM5 = 2, DCMI = 6 and DMA2_Stream0 = 6. Lower numbers run first. The two camera handlers cannot interrupt each other. |
+| `TIM7 samples` | About 10,000 observations at a nominal 997 µs spacing. `overdue` counts observations of TIM5 pending for at least 1 ms. A single delay can produce many observations. |
+| `gaps` and `peak_gap_us` | Number of intervals at least twice the nominal period and the longest interval between observations. Long gaps mean the sampler itself was delayed. |
+| `Late #1` through `#3` | Most frequent contexts while TIM5 was overdue. `irq=-1` denotes a thread or a core exception. `basepri` counts observations with a nonzero interrupt priority mask. `pc` is the code location seen at the largest observed delay for that context. The sampled location helps identify where to investigate. Other activity may have caused the delay. |
+
+The [sampler](src/irq_probe.c) uses [Zephyr's direct zero-latency IRQ facility](https://docs.zephyrproject.org/latest/kernel/services/interrupts.html#zero-latency-interrupts). Reserve TIM7 on both cores. The handler reads the pending compare, interrupt mask, interrupted exception number and code location. It records aggregate counts and retains code addresses only inside the application text region. It makes no kernel calls and prints nothing. Normal Zephyr interrupt locks allow sampling. A global interrupt mask can prevent sampling, so check the gap statistics even when there are no `Late` lines. The main loop stops TIM7 after the sampled interval. A 15,000-sample limit also stops it if that loop stalls.
+
+### Camera recovery
+
+On this STM32H747 configuration, [Zephyr's channel offset](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/include/zephyr/drivers/dma/dma_stm32.h#L20-L35) maps DMA2 channel 1 to stream 0, IRQ 56. The [overlay](app.overlay) lowers only that stream's interrupt priority so TIM5 can preempt it. Keep IRQ 56 and the separate DCMI IRQ 78 at equal priority.
+
+The [continuous capture driver](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/video/video_stm32_dcmi.c#L290-L318) keeps the first queued buffer as the circular DMA destination. This build places that 150 KiB frame in AXI SRAM. The queued copy, preview and LCD stay in external SDRAM. This tests whether sharing external memory with the display contributes to overruns. See [ST AN5020, sections 6 and 7](https://www.st.com/resource/en/application_note/an5020-digital-camera-interface-dcmi-on-stm32-mcus-stmicroelectronics.pdf).
+
+[CMake](CMakeLists.txt) renames two callbacks only in the pinned Zephyr DCMI source. [The application](src/camera_dma.c) forwards good frames to the original driver. On error it records the flags, masks just the two camera IRQs and requests a stop. The main loop checks the capture bit once per pass. After it clears, the loop finishes the HAL stop, drops stale camera events and restarts the same buffer. A capture bit still set after 500 ms, an unexpected target, or a failed stop or restart leaves the camera offline. Keep data cache disabled for this test. Recheck the FIFO, callback and DMA assumptions before updating Zephyr or changing capture mode.
 
 ## Project references
 

@@ -17,38 +17,6 @@ static uint8_t packet[ROUND_UP(RADIO_PACKET_MAX, SDIO_64B_BLOCK)] __aligned(4);
 static K_MUTEX_DEFINE(packet_lock);
 static atomic_t padded_rx, padded_tx, padded_errors;
 
-/* Only observe our own outgoing WIFI5 passphrase command during the single
- * join. Compare it in place with the compiled value. Store no key material.
- * WHD's SDPCM length excludes transport padding. The 12-byte SDPCM header
- * is followed by the CDC control header and a little-endian wsec_pmk_t.
- */
-enum wpa_check { WPA_UNSEEN, WPA_PENDING, WPA_MATCH, WPA_DIFFERENT, WPA_FORMAT };
-static const char *const wpa_checks[] = {"unseen", "pending", "match", "different", "format"};
-static atomic_t wpa_request, wpa_command;
-
-static void check_wpa_command(const uint8_t *p, size_t n)
-{
-	const size_t header = BUS_HEADER_LEN + sizeof(cdc_header_t);
-	if (atomic_get(&wpa_command) != WPA_PENDING || n < header ||
-	    p[5] != CONTROL_HEADER || p[7] != BUS_HEADER_LEN) return;
-	const uint8_t *cdc = p + BUS_HEADER_LEN;
-	if (sys_get_le32(cdc + offsetof(cdc_header_t, cmd)) != WLC_SET_WSEC_PMK ||
-	    !(sys_get_le32(cdc + offsetof(cdc_header_t, flags)) & CDCF_IOC_SET)) return;
-	const uint8_t *body = p + header;
-	uint16_t frame = sys_get_le16(p);
-	enum wpa_check outcome = WPA_FORMAT;
-	if (frame <= n && frame == header + sizeof(wsec_pmk_t) &&
-	    (frame ^ sys_get_le16(p + 2)) == UINT16_MAX &&
-	    sys_get_le32(cdc + offsetof(cdc_header_t, len)) == sizeof(wsec_pmk_t) &&
-	    sys_get_le16(body + offsetof(wsec_pmk_t, flags)) == WSEC_PASSPHRASE) {
-		uint16_t len = sys_get_le16(body + offsetof(wsec_pmk_t, key_len));
-		if (len <= WSEC_MAX_PSK_LEN)
-			outcome = network_matches_passphrase(body + offsetof(wsec_pmk_t, key), len)
-				? WPA_MATCH : WPA_DIFFERENT;
-	}
-	atomic_cas(&wpa_command, WPA_PENDING, outcome);
-}
-
 whd_result_t __wrap_whd_bus_sdio_cmd53(whd_driver_t driver, whd_bus_transfer_direction_t dir,
 		whd_bus_function_t fn, sdio_transfer_mode_t mode, uint32_t address,
 		uint16_t size, uint8_t *data, sdio_response_needed_t need, uint32_t *response)
@@ -73,7 +41,6 @@ whd_result_t __wrap_whd_bus_sdio_cmd53(whd_driver_t driver, whd_bus_transfer_dir
 		atomic_inc(&padded_tx);
 		memcpy(packet, data, size);
 		memset(packet + size, 0, wire - size);
-		check_wpa_command(packet, size);
 	} else {
 		atomic_inc(&padded_rx);
 	}

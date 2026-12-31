@@ -1,7 +1,20 @@
 cmake_minimum_required(VERSION 3.20.0)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(giga_test)
-target_sources(app PRIVATE src/main.c src/partition.c src/media.c src/storage.c src/network.c)
+target_sources(app PRIVATE src/main.c src/partition.c src/media.c src/storage.c src/network.c
+                           src/clock_check.c src/tim5_clock.c src/irq_probe.c src/camera_dma.c)
+
+# Give just the pinned DCMI driver's two callbacks private names. The HAL
+# resolves its weak callbacks to camera_dma.c. Good frames still use the
+# driver's FIFO. Keep its synchronous stop/restart out of the DMA ISR.
+set_property(SOURCE "${ZEPHYR_BASE}/drivers/video/video_stm32_dcmi.c"
+             TARGET_DIRECTORY drivers__video APPEND PROPERTY COMPILE_DEFINITIONS
+             HAL_DCMI_ErrorCallback=giga_dcmi_sync_error
+             HAL_DCMI_FrameEventCallback=giga_dcmi_frame)
+
+# Reuse the tickless core from the Zephyr revision pinned in west.yml.
+set_property(SOURCE src/tim5_clock.c APPEND PROPERTY INCLUDE_DIRECTORIES
+             "${ZEPHYR_BASE}/drivers/timer")
 
 # WHD embeds the 1DX text as binary and converts only LF to NUL. A Windows
 # checkout can insert CR bytes into the fields and change the RAM placement.
@@ -48,6 +61,6 @@ foreach(fn airoc_wifi_power_on sd_init sdio_card_init sdio_init_func sdio_set_bl
            whd_init whd_bus_sdio_attach whd_wifi_on whd_get_resource_block
            whd_bus_transfer_backplane_bytes whd_bus_sdio_cmd53 whd_bus_read_frame
            whd_wifi_scan whd_wifi_join whd_management_set_event_handler
-           SDMMC_ReadFIFO msch_xfer_cb)
+           SDMMC_ReadFIFO msch_xfer_cb HAL_DCMI_Suspend HAL_DCMI_Resume)
   target_link_options(app PUBLIC "-Wl,--wrap=${fn}")
 endforeach()

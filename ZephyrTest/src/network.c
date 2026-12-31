@@ -1,6 +1,7 @@
 #include "test.h"
 #include <zephyr/net/coap.h>
 #include <zephyr/net/dns_sd.h>
+#include <zephyr/net/mdns_responder.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/socket.h>
 #include <zephyr/net/wifi_mgmt.h>
@@ -23,6 +24,8 @@ static K_SEM_DEFINE(joined, 0, 1);
 static K_SEM_DEFINE(early, 0, 1);
 static struct net_mgmt_event_callback callback;
 static atomic_t seen, matches, http_ok, coap_ok, listeners;
+static atomic_t poll_calls, poll_errors, poll_errno, accepted, datagrams;
+static atomic_t mdns_result = ATOMIC_INIT(-EINPROGRESS);
 static atomic_t up_result = ATOMIC_INIT(-EINPROGRESS);
 static atomic_t scan_result = ATOMIC_INIT(-EINPROGRESS);
 static atomic_t join_result = ATOMIC_INIT(-EINPROGRESS);
@@ -31,21 +34,12 @@ static int64_t start;
 
 static bool configured(void)
 {
-	return sizeof(ssid) > 1 && sizeof(ssid) <= 33 && sizeof(pass) >= 9 && sizeof(pass) <= 64 &&
-	       !memchr(ssid, 0, sizeof(ssid) - 1) && !memchr(pass, 0, sizeof(pass) - 1);
+	return sizeof(ssid) > 1 && sizeof(ssid) <= 33 && sizeof(pass) >= 9 && sizeof(pass) <= 64;
 }
 
 bool network_matches_ssid(const uint8_t *name, size_t length)
 {
 	return configured() && name && length == sizeof(ssid) - 1 && !memcmp(name, ssid, length);
-}
-
-bool network_matches_passphrase(const uint8_t *key, size_t length)
-{
-	if (!configured() || !key || length != sizeof(pass) - 1) return false;
-	uint8_t diff = 0;
-	for (size_t i = 0; i < length; ++i) diff |= pass[i] ^ key[i];
-	return diff == 0;
 }
 
 static void event(struct net_mgmt_event_callback *cb, uint64_t id, struct net_if *iface)
@@ -91,6 +85,20 @@ static void connection_report(void)
 	       (int)atomic_get(&join_result), (int)atomic_get(&wifi_up), ip4, ip6);
 	printk(CONFIG_NET_HOSTNAME ".local listeners=%d/4 HTTP=%d CoAP=%d\n",
 	       (int)atomic_get(&listeners), (int)atomic_get(&http_ok), (int)atomic_get(&coap_ok));
+	if (atomic_get(&wifi_up)) {
+		struct net_in_addr group4 = {.s_addr = net_htonl(0xe00000fb)}; /* 224.0.0.251 */
+		struct net_in6_addr group6;
+		net_ipv6_addr_create(&group6, 0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
+		bool joined4 = net_if_ipv4_maddr_is_joined(net_if_ipv4_maddr_lookup(&group4, &iface));
+		bool joined6 = net_if_ipv6_maddr_is_joined(net_if_ipv6_maddr_lookup(&group6, &iface));
+		printk("Services v8.1 polls=%u errors=%u last_errno=%d accepted=%u datagrams=%u\n",
+		       (unsigned)atomic_get(&poll_calls), (unsigned)atomic_get(&poll_errors),
+		       (int)atomic_get(&poll_errno), (unsigned)atomic_get(&accepted),
+		       (unsigned)atomic_get(&datagrams));
+		printk("mDNS enable=%d joined4=%d joined6=%d DNS rx=%u tx=%u drop=%u\n",
+		       (int)atomic_get(&mdns_result), joined4, joined6, iface->stats.dns.recv,
+		       iface->stats.dns.sent, iface->stats.dns.drop);
+	}
 }
 
 void network_report(void)
@@ -105,13 +113,21 @@ void network_report(void)
 	printk("End n\n");
 }
 
+#define STATUS_BYTES 224
+
 static int status(char *out, size_t capacity)
 {
+	uint32_t us;
+	int rc = clock_check_read(&us);
+	uint32_t ms = k_uptime_get_32();
+
 	return snprintk(out, capacity,
 		"{\"board\":\"GIGA-R1\",\"uptime_ms\":%u,\"frames\":%d,\"touches\":%d,"
-		"\"mounted\":%d,\"saved\":%d,\"http\":%d,\"coap\":%d}\n",
-		k_uptime_get_32(), (int)atomic_get(&frames), (int)atomic_get(&touches),
-		(int)atomic_get(&usb_ready), (int)atomic_get(&saved), (int)atomic_get(&http_ok), (int)atomic_get(&coap_ok));
+		"\"mounted\":%d,\"saved\":%d,\"http\":%d,\"coap\":%d,"
+		"\"tim2_us\":%u,\"tim2_rc\":%d}\n",
+		ms, (int)atomic_get(&frames), (int)atomic_get(&touches),
+		(int)atomic_get(&usb_ready), (int)atomic_get(&saved),
+		(int)atomic_get(&http_ok), (int)atomic_get(&coap_ok), us, rc);
 }
 
 static int listen_on(bool ipv6, bool tcp)
@@ -148,7 +164,8 @@ static void http(int server)
 {
 	int fd = zsock_accept(server, NULL, NULL);
 	if (fd < 0) return;
-	char request[1024], body[192], reply[384];
+	atomic_inc(&accepted);
+	char request[1024], body[STATUS_BYTES], reply[384];
 	size_t used = 0;
 	int64_t until = k_uptime_get() + 1400;
 	while (used < sizeof(request) - 1 && k_uptime_get() < until) {
@@ -184,9 +201,10 @@ static void coap(int fd)
 	uint8_t buf[256], out[256];
 	struct coap_packet req, ack;
 	struct coap_option path[2];
-	char body[192];
+	char body[STATUS_BYTES];
 	int n = zsock_recvfrom(fd, buf, sizeof(buf), ZSOCK_MSG_DONTWAIT,
 			       (struct net_sockaddr *)&peer, &addrlen);
+	if (n >= 0) atomic_inc(&datagrams);
 	if (n <= 0 || n >= sizeof(buf) || coap_packet_parse(&req, buf, n, NULL, 0) ||
 	    coap_header_get_version(&req) != 1 || coap_header_get_type(&req) != COAP_TYPE_CON ||
 	    coap_header_get_code(&req) != COAP_METHOD_GET ||
@@ -242,24 +260,34 @@ static void worker(void *a, void *b, void *c)
 
 	/* WIFI_STA_AUTO_DHCPV4 starts DHCP. IPv6 works even without a DHCP lease. */
 	struct zsock_pollfd p[4];
-	for (int i = 0; i < 4; i++) {
+	BUILD_ASSERT(CONFIG_ZVFS_POLL_MAX >= ARRAY_SIZE(p), "Need one poll slot per listener");
+	for (size_t i = 0; i < ARRAY_SIZE(p); i++) {
 		p[i] = (struct zsock_pollfd){.fd = listen_on(i & 1, i < 2), .events = ZSOCK_POLLIN};
 	}
 	while (k_uptime_get() - start < 11500 &&
 	       !net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED)) k_msleep(100);
 	k_sem_give(&early);
+	/* On this board the radio starts dormant. Enable the responder on the
+	 * associated interface after the address wait and HTTP bind.
+	 */
+	if (atomic_get(&wifi_up)) atomic_set(&mdns_result, mdns_responder_enable_iface(iface));
 	while ((int)atomic_get(&wifi_up)) {
-		if (zsock_poll(p, 4, 200) <= 0) {
-			k_msleep(5);
+		atomic_inc(&poll_calls);
+		int ready = zsock_poll(p, ARRAY_SIZE(p), 200);
+		if (ready < 0) {
+			atomic_set(&poll_errno, errno);
+			atomic_inc(&poll_errors);
+			k_msleep(100);
 			continue;
 		}
-		for (int i = 0; i < 4; i++) {
+		if (!ready) continue;
+		for (size_t i = 0; i < ARRAY_SIZE(p); i++) {
 			if (!(p[i].revents & ZSOCK_POLLIN)) continue;
 			if (i < 2) http(p[i].fd);
 			else coap(p[i].fd);
 		}
 	}
-	for (int i = 0; i < 4; i++) if (p[i].fd >= 0) zsock_close(p[i].fd);
+	for (size_t i = 0; i < ARRAY_SIZE(p); i++) if (p[i].fd >= 0) zsock_close(p[i].fd);
 	atomic_clear(&listeners);
 done:
 	radio_phase_set(RADIO_IDLE);
@@ -273,7 +301,7 @@ void network_start(void)
 {
 	if (!configured()) {
 		radio_phase_set(RADIO_IDLE);
-		printk("Offline - check arduino_secrets.h (SSID 1-32, WPA2 passphrase 8-63 bytes, no embedded NUL)\n");
+		printk("Offline - check arduino_secrets.h (SSID 1-32, WPA2 passphrase 8-63 bytes)\n");
 		return;
 	}
 	start = k_uptime_get();

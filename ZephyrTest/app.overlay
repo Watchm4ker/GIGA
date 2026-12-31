@@ -16,6 +16,34 @@
 &st7701 { zephyr,deferred-init; };
 &gt911 { zephyr,deferred-init; };
 
+/* TIM5 runs continuously. Compare channel 1 schedules the next kernel
+ * timeout without resetting the count. Neither timer uses a pin.
+ */
+/ {
+	chosen {
+		zephyr,system-timer = &timers5;
+	};
+};
+
+&timers5 {
+	status = "okay";
+};
+
+/* Internal 1 MHz timebase for the optional serial interrupt sampler. */
+&timers7 {
+	status = "okay";
+	st,prescaler = <239>;
+};
+
+/* Keep TIM2 as a separately read 1 MHz reference and TIM1 for camera PWM. */
+&timers2 {
+	status = "okay";
+	st,prescaler = <239>;
+	clock_ref: counter {
+		status = "okay";
+	};
+};
+
 &timers1 {
 	status = "okay";
 	st,prescaler = <0>;
@@ -41,9 +69,20 @@
 	};
 };
 
+/* On H747 with DMAMUX, channel 1 maps to stream 0 (IRQ 56). Keep the
+ * other seven priorities unchanged. Both camera lines run below TIM5
+ * and cannot interrupt each other inside the HAL.
+ */
+&dma2 {
+	interrupts = <56 4>, <57 0>, <58 0>, <59 0>,
+		     <60 0>, <68 0>, <69 0>, <70 0>;
+};
+
 &dcmi {
 	status = "okay";
 	zephyr,deferred-init;
+	/* Keep IRQ 78. Let the timer preempt the continuous-mode frame copy. */
+	interrupts = <78 4>;
 	pinctrl-0 = <&dcmi_hsync_ph8 &dcmi_pixclk_pa6 &dcmi_vsync_pi5
 		     &dcmi_d0_ph9 &dcmi_d1_ph10 &dcmi_d2_ph11 &dcmi_d3_pg11
 		     &dcmi_d4_ph14 &dcmi_d5_pi4 &dcmi_d6_pi6 &dcmi_d7_pi7>;

@@ -1,0 +1,9 @@
+mainmenu "GIGA R1 hardware test"
+
+config GIGA_TIM5_CLOCK
+	def_bool y
+	depends on !CORTEX_M_SYSTICK
+	select TICKLESS_CAPABLE
+	select TIMER_HAS_64BIT_CYCLE_COUNTER
+
+source "Kconfig.zephyr"

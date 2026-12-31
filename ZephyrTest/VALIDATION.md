@@ -8,20 +8,18 @@ A separate Linux x86-64 workspace was initialized from this manifest using Pytho
 
 | Configuration | Flash of 786,432 | Internal RAM of 524,288 | SDRAM of 8,388,608 |
 | --- | ---: | ---: | ---: |
-| No secrets header | 726,056 | 233,717 | 1,382,400 |
-| Test SSID and dummy passphrase | 731,976 | 240,245 | 1,382,400 |
+| No secrets header | 734,864 | 390,837 | 1,228,800 |
+| Test SSID and dummy passphrase | 741,744 | 397,365 | 1,228,800 |
 
 Both images started at `0x08040000` and passed the vector and ELF-to-binary checks. A full build reported one unused local variable, `errors`, in upstream `drivers/sdhc/sdhc_stm32.c` with logging disabled. The Windows x64 dfu-util archive's hash, filename and extraction were checked on Linux. No board was flashed.
 
-All 34 host tests passed for both v9 images. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+All 52 host tests passed for each v8.6 build, including an extra offline build with CRLF line endings in the radio configuration. The two offline binaries were byte-identical. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
 
 The radio tests check the generated device tree for the SDMMC1 radio and clock divisors, confirm that the startup hooks and timing adapter survived linking and compare the embedded CYW4343W firmware, 1DX NVRAM and regulatory data with their sources. These hooks depend on the pinned Zephyr SD stack and Infineon driver. Recheck them when updating the manifest.
 
 The [word transfer simulation](tests/radio_nvram.c) models the 45-byte firmware tail and the 634-byte configuration. It injects transport failures at every word and mismatches at every byte, including the padding. It also checks complete corruption, partial words, invalid ranges, cleanup failure, and preservation of the four-byte NVRAM length field. It reproduces the v5 counts with a repeated final word and distinguishes this case from zero-filled reads. It passed with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 For v6 the ELF and configuration checks confirm polling, the SDMMC FIFO hook and the actual firmware tail statistics. The linked M7 code calls the hook in both the bulk and short FIFO read routines. A separate simulation checked 823 blocks, corrupt bytes at the beginning, 512-byte and 32 KiB boundaries and the end, and a failed read at offset 32768. It also tested 1–1024 byte FIFO reads, a wrapping count, missing and extra words, and exclusion of a second controller.
-
-The v9 header tests compare synthetic C definitions including alternate escapes, adjacent string literals, shared include guards, CRLF, spaces in paths and separate SSID and passphrase differences. They check missing files, embedded NULs, invalid lengths, compiler failures and suppression of values in the output. The [packet test](tests/radio_packets.c) checks a synthetic outgoing passphrase command, individual byte changes, truncation, an invalid key length, unrelated traffic, padding and buffer cleanup. The packet and join tests passed with AddressSanitizer and UndefinedBehaviorSanitizer. The linked M7 code uses a 70-byte WHD passphrase structure within a 98-byte SDPCM frame. No private user header or hardware was available on the build host.
 
 The [v8 join test](tests/radio_join.c) feeds 13 synthetic scan records into the firmware callbacks. Four are eligible. It checks selection by RSSI, WPA2-AES retention, buffer reuse, aborted and incomplete scans, callback forwarding and event ordering. It injects a key timeout, clears the simulated driver's flags and checks that two reports retain the same final 12 events. The test passed under AddressSanitizer and UndefinedBehaviorSanitizer. Inspection of the linked M7 image confirmed the calls to the scan, join and event registration wrappers and both WHD join paths. The simulator does not perform an over-the-air join.
 
@@ -31,7 +29,7 @@ Separate host simulations exercised the pinned Zephyr SDIO helper with multibloc
 
 A mock console clock checked the default silence, one-shot `i`, `h` on and off, and five-second intervals. The connected, failed join, unavailable radio and offline report simulations reached `End n`. Each group fit within 512 bytes after CRLF conversion, including a simulated mismatch. Test the actual USB scheduling and serial monitor on the board.
 
-A separate offline build used the Murata text checked out by Git with `core.autocrlf=true`. This increased the file from 634 to 674 bytes. The [pinned WHD reader](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/resources/resource_imp/whd_resources.c#L262-L281) replaces LF with NUL and leaves CR in the fields. With build-time LF normalization the entire offline flash image was byte-identical to the LF build. All 34 tests passed again. The v3 log did not record the input size, so it cannot establish which line endings were present.
+A separate offline build used the Murata text checked out by Git with `core.autocrlf=true`. This increased the file from 634 to 674 bytes. The [pinned WHD reader](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/resources/resource_imp/whd_resources.c#L262-L281) replaces LF with NUL and leaves CR in the fields. With build-time LF normalization the entire offline flash image was byte-identical to the LF build. All 40 tests passed again. The v3 log did not record the input size, so it cannot establish which line endings were present.
 
 An ELF check verifies that TinyUSB's driver table calls the transfer guard and that the control, mass storage and data buffers are 32-byte aligned in AXI SRAM. Separate local simulations exercised a short data transfer, bad status, wrong direction, command failure, disconnection, timeouts in each USB phase, and a late completion after lockout. A simulated SDIO transport checked the radio hooks with lengths 1 through 1024, the two pinned resource sizes, all 256 high-byte patterns of the R5 status, response type restoration and interruption without a retry. These simulations do not model hardware timing or the radio's memory interface.
 
@@ -56,6 +54,7 @@ From `ZephyrTest` after building, Windows can run the board-independent Python t
 
 ```powershell
 ..\..\.venv\Scripts\python.exe .\tests\test_sdk.py -v
+..\..\.venv\Scripts\python.exe .\tests\test_irq.py -v
 ..\..\.venv\Scripts\python.exe .\tests\test_tools.py -v
 ```
 
@@ -64,6 +63,14 @@ The optional full suite uses Linux with `cc`, `dosfstools` and `exfatprogs` on P
 ```bash
 ../../.venv/bin/python -m unittest discover -s tests -v
 ```
+
+## Services v8.1 in Zephyr native simulation
+
+A separate Zephyr 4.5.1 `native_sim/native/64` run used loopback with one interface and the v8 listener code. With the original `CONFIG_ZVFS_POLL_MAX=3`, all four sockets opened and the first poll returned `-1` with `errno=12` (`ENOMEM`). The earlier host tests only exercised the Python client against simulated peers, so they missed this failure.
+
+With the new service code, the test bypassed radio association and ran the real Zephyr socket handlers. Thirty rounds of HTTP and confirmable CoAP over both IPv4 and IPv6 yielded 60 HTTP responses, 60 CoAP acknowledgements and no poll errors. Both mDNS groups showed joined. An IPv4 multicast PTR question from an ephemeral port elicited a 173-byte reply. Python zeroconf decoded the `giga-test._http._tcp.local.` PTR, port 80, `giga-test.local.` target, TXT and address records. A separate simulated incoming query from UDP 5353 incremented DNS RX and TX once each with no drop.
+
+The Python diagnostic also passed against local TCP and UDP peers on temporary ports and an IPv4 loopback zeroconf publisher. These checks do not verify multicast delivery through the physical Wi-Fi radio, Windows adapter or mesh.
 
 ## Observed on the GIGA with v2
 
@@ -101,15 +108,122 @@ The scan succeeded with 13 results and four matches. The join returned `0x020004
 
 ## Observed on the GIGA with v8
 
-Both reports recorded the same 9,237 ms join attempt. The scan returned 17 records and six matching candidates. The selected node advertised WPA2-AES on channel 2 at −33 dBm. Authentication, association and link-up succeeded by 2,227 ms. SSID selection succeeded at 2,278 ms. At 4,736 ms the supplicant timed out waiting for message 3 (`status=264 reason=527`). At 6,634 ms it reported deauthentication (`reason=526`) and `DEAUTH reason=2 mask=0x290`. A later reassociation brought the link back up at 6,960 ms with `mask=0x296`. There was no `KEYED` event. WHD returned `0x02000401` and Zephyr ended at `join=-11 link=0`.
+After restoring the earlier working local header, the board joined the strongest of five eligible records on channel 2 at −42 dBm. `KEYED` arrived at 2,255 ms and `SET_SSID` completed the join at 2,285 ms with `mask=0x01e`. DHCP and link-local IPv6 succeeded, all four listeners opened and the board answered both IPv4 and IPv6 pings. Requests timed out and DNS-SD discovery did not find the HTTP PTR.
 
-SDIO reported zero errors over 12,021 CMD52 and 2,453 CMD53 requests. The board verified all firmware and NVRAM bytes. These results locate the failure during WPA2 key exchange. They do not establish whether the configured passphrase differs from the access point's.
+The board recorded 13 CMD52 failures after association. The last was an F1 sleep register read with `rc=-116`. CMD53, R5 and padded transfer errors were zero. All firmware and NVRAM bytes verified. The polling failure was reproducible independently of the SDIO transport.
+
+## Observed on the GIGA with v8.1
+
+The IPv4 diagnostic passed HTTP, CoAP and DNS-SD on the mesh. The reply included both IPv6 addresses. Separate numeric tests succeeded for ten HTTP and ten CoAP requests each over unique-local IPv6 and scoped link-local IPv6. DNS-SD was tested over IPv4.
+
+The combined unique-local IPv6 test passed all 60 HTTP and 60 CoAP rounds. The board reported a live GC2145 preview, 174 touch events, a mounted GPT exFAT volume and one verified save. The serial report showed 6,247 polls without an error. There were 166 post-association CMD52 errors, the last on an F1 sleep register read. No CMD53, R5, padded transfer or WHD read failures were reported.
+
+The PC measured 50.748 s between the two outer HTTP samples and Zephyr uptime advanced by 25.475 s, a ratio of 0.502. The 366 additional frames correspond to approximately 7.21 frames per PC second. Endpoint network latency was not bounded in this first test. The result motivates a separate time reference before changing any system clocks.
+
+## Clock checks on the host with v8.2
+
+The build tests verify TIM2's parent, prescaler and clock tree, the unchanged SysTick and tickless settings, the TIM1 camera PWM and the linked DWT and timer routines. The PC probe tests cover rollover, reset, an unavailable timer, endpoint latency and different rates. A separate loopback run used real sockets and synthetic board clocks, with 20 HTTP/CoAP pairs and three timestamp requests in each run. The IPv6 run flagged the simulated 0.502 kernel rate in both periods. The IPv4 run accepted matching 1.0 rates. Both crossed the simulated TIM2 rollover.
+
+Zephyr 4.5.1 native simulation used the v8.2 service handlers with a fixed TIM2 sample in place of hardware and a loopback interface in place of Wi-Fi. Ten rounds on each IP family produced 20 HTTP and 20 CoAP responses containing the new fields. The mDNS query received a response and the service loop recorded zero poll errors.
+
+## Observed on the GIGA with v8.2
+
+Before the peripherals started, the Wi-Fi wait took 3,391 ms of kernel time and 3,390,495 µs on TIM2. The awake measurement recorded 4,800,452 DWT cycles and 4,800,286 kernel cycles over 10,001 µs on TIM2, consistent with 480 MHz. With the preview running, all 20 HTTP and 20 CoAP requests over IPv6 succeeded.
+
+| Interval | PC seconds | TIM2 seconds | Zephyr seconds | Frames | (TIM2 − Zephyr) per frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quiet | 10.153 ± 0.153 | 10.112 | 5.135 | 74 | 67.3 ms |
+| Loaded | 16.512 ± 0.075 | 16.473 | 8.180 | 119 | 69.7 ms |
+
+These last two values divide the total time deficit by delivered frames. The v8.2 image did not time the camera handler directly. Both SysTick and DCMI had configured priority 0. In continuous mode the Zephyr DCMI callback suspends capture and can copy 153,600 bytes before resuming it. SysTick cannot interrupt that work at equal priority.
+
+## Camera interrupt test with v8.3
+
+The linked M7 image sets IRQ 78 to priority 4 and keeps SysTick at 0. Disassembly confirmed that the frame callback calls both timing wrappers around the queue and copy operations. The host tests check the generated priorities, the linked HAL symbols and the probe's handling of a stalled preview.
+
+In a separate QEMU experiment on a Cortex-M7 (`mps2/an500`), Zephyr 4.5.1 ran tickless at 10,000 ticks per second with a periodic 1 ms kernel timer. A free-running 25 MHz peripheral timer timed 69 ms in thread context followed by a 69 ms software-triggered interrupt. Alternating the two priorities three times gave these results.
+
+| Preemption priorities (SysTick / test IRQ) | Reference interval | Zephyr uptime gain |
+| --- | ---: | ---: |
+| 1 / 1 | 138.029 ms | 69–70 ms |
+| 1 / 5 | 138.009 ms | 138 ms |
+
+A second run used the v8.3 timing wrappers with a simulated HAL delay and a 1 MHz reference that rolled over during each callback. Over a reference interval of 69,005 µs, Zephyr counted 178 µs at equal priority and 68,993 µs with preemption. An injected suspend error was returned and excluded from the averages. These experiments test timer accounting and instrumentation. The physical camera, bus contention and Wi-Fi were absent.
+
+## Observed on the GIGA with v8.3
+
+The board reported preemption priorities of 1 for SysTick and 5 for DCMI. Across 435 valid camera callbacks, TIM2 averaged 4,902 µs and Zephyr cycles averaged 4,901 µs. The maximum was 5,176 µs with no errors. The mean suspend time rounded down to zero microseconds. The startup wait measured 2,899 ms on Zephyr and 2,898,895 µs on TIM2. Both cycle counters were consistent with 480 MHz during the awake check.
+
+| Interval | PC seconds | TIM2 seconds | Zephyr seconds | Frames | Frames per PC second |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quiet | 10.076 ± 0.076 | 10.110 | 6.454 | 120 | 11.91 |
+| Loaded | 16.196 ± 0.067 | 16.155 | 10.110 | 184 | 11.36 |
+
+All 20 HTTP and 20 CoAP requests over IPv6 succeeded. The preview ran faster than v8.2, but the two clock checks still failed. The measured camera callback does not account for the remaining deficit. The exact source of the missing time is unresolved.
+
+## TIM5 clock test with v8.4
+
+The generated device tree assigns the kernel to TIM5 with no other active child. The tests check the linked Zephyr interrupt table at IRQ 50, the timer initialization and both cycle getters. The M7 image keeps camera IRQ 78 at priority 4. Disassembly confirmed that the kernel arms compare channel 1, reads the current count back and announces ticks at 24,000 timer counts per tick. The SysTick driver is absent.
+
+A separate Cortex-M7 QEMU experiment used Zephyr 4.5.1 on `mps2/an500`. Two emulated APB timers supplied a counter and a compare alarm in place of STM32 registers. The harness expressed the source counts at 240 MHz and used the v8.4 generic timer core configuration, cycle getters and delay statistics. A 1 ms periodic kernel timer ran during three alternating pairs of trials. Each trial spent 69 ms in a thread and 69 ms in a software-triggered interrupt.
+
+| Preemption priorities (timer / test IRQ) | Reference interval | Zephyr uptime gain | Peak timer delay |
+| --- | ---: | ---: | ---: |
+| 1 / 1 | 138.592–138.704 ms | 138–139 ms | 68,415–68,955 µs |
+| 1 / 5 | 138.011 ms | 138 ms | 4 µs |
+
+The timer counted elapsed time even in the delayed case. With the periodic timer stopped, a 60-second sleep crossed three simulated 32-bit timer wraps. The reference, uptime and extended cycle count each advanced 60,000 ms. The simulator used a shared clock for this comparison. It cannot verify the STM32 register setup, clock tree, Wi-Fi, USB or camera.
+
+## Observed on the GIGA with v8.4
+
+The 240 MHz TIM5 kernel timer and the 1 MHz TIM2 reference agreed to the displayed millisecond. Both tracked the PC within the measurement bounds. All 20 HTTP and 20 CoAP requests over IPv6 succeeded. The preview continued at nearly the same rate under load, though both rates were lower than in v8.3.
+
+| Interval | PC seconds | TIM2 seconds | Zephyr seconds | Frames | Frames per PC second |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quiet | 10.147 ± 0.147 | 10.126 | 10.126 | 84 | 8.28 |
+| Loaded | 15.753 ± 0.064 | 15.695 | 15.695 | 130 | 8.25 |
+
+Each `t` restarts TIM5 statistics. The camera statistics accumulate from boot.
+
+| Window | TIM5 interrupts | At least 1 ms late | Peak delay | Total DCMI callbacks |
+| --- | ---: | ---: | ---: | ---: |
+| Boot to first report | 8,529 | 63 | 122.561 ms | 127 |
+| First to second report | 49,799 | 504 | 128.358 ms | 1,146 |
+
+The second window shows that delays continued after startup. It includes time outside the network test. There were 1,019 more camera callbacks between reports and 214 delivered frames during the PC test. The callback mean was 4.912 ms and the maximum was 5.186 ms. TIM5 had higher preemption priority than DCMI. These measurements alone cannot identify the code that held up the timer or attribute the peak to the network.
+
+## Interrupt delay test with v8.5
+
+The [host tests](tests/test_irq.py) check the direct TIM7 vector in the linked M7 image, [sample accounting](tests/irq_samples.c) across counter wrap, delay thresholds and serial report handling. The lookup test covers a mismatched local image. The diagnostic build reserves priority 0 for TIM7, shifting TIM5 and DCMI to 2 and 6 in both windows.
+
+A separate Cortex-M7 QEMU harness on `mps2/an500` used emulated timers to test the sampling handler. A 32 ms interrupt at the kernel timer's priority produced 31 overdue samples in that handler. A lower-priority interrupt produced zero. A thread holding a Zephyr interrupt lock for 32 ms produced 31 overdue thread samples with BASEPRI set. Masking all interrupts for 32 ms produced a 32,009 µs gap in sampling.
+
+Two consecutive simulated `j` runs completed both windows and recorded 10,040 samples each. Both identified the injected interrupt and locked thread. Replaying a report over a virtual serial port with the matching test ELF resolved both function names. These simulations do not establish the source of the delays on the GIGA.
+
+## Observed on the GIGA with v8.5
+
+| Interval | Elapsed ms | Frames | TIM5 interrupts | At least 1 ms late | Mean of late interrupts | Peak delay |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 10,010 | 84 | 4,062 | 41 | 122.297 ms | 122.560 ms |
+| Sampled | 10,034 | 82 | 3,984 | 42 | 122.270 ms | 122.461 ms |
+
+TIM7 recorded 10,064 observations with no gaps and a maximum spacing of 999 µs. All 5,107 overdue samples were in vector 72, external IRQ 56, with BASEPRI clear. This is DMA2 stream 0. The v8.5 label incorrectly expected stream 1. The sampler retains one instruction address per context, taken at the greatest observed delay. That address resolved to `HAL_DCMI_Stop+0x68`, the branch polling `DCMI_CR_CAPTURE` in the [STM32H7 HAL](https://github.com/zephyrproject-rtos/hal_stm32/blob/c9550199186236d610092f4005f8c9bae2a6bfcf/stm32cube/stm32h7xx/drivers/src/stm32h7xx_hal_dcmi.c#L467-L506). The other samples identify the IRQ only.
+
+In v8.5 the [Zephyr error callback](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/video/video_stm32_dcmi.c#L64-L89) stops and restarts capture directly. IRQ 56 had the same priority as TIM5. Over the sampled interval the 42 late deliveries account for about 5.14 seconds of accumulated timer delay. This is a measure of lateness. The trace cannot distinguish an overrun leading to a DMA abort from an independent DMA error. The earlier `DCMI callbacks` error count measures only the suspend/resume timing pairs.
+
+## Camera recovery tests with v8.6
+
+The [M7 tests](tests/test_tools.py) check DMA2 stream 0 in the linked interrupt table, both camera priorities, the seven unchanged DMA priorities, the new callback bindings and both 32-byte-aligned frame locations. M7 disassembly shows the DMA error path entering the application callback. The stop and restart calls are in `camera_dma_poll`. The old synchronous error handler was discarded at link time.
+
+The [host simulation](tests/camera_recovery.c) exercises the production callbacks with simulated registers. It rejects frame events during errors, tests a delayed clear over uptime rollover, checks both sets of fault flags and verifies that the stop and restart run outside the ISR. It covers a stuck capture, wrong destination, failed stop and failed restart. It also passed AddressSanitizer and UndefinedBehaviorSanitizer with leak detection disabled.
+
+A separate Zephyr Cortex-M7 QEMU test on `mps2/an500` simulated the camera registers, HAL operations and frame events. It injected 42 faults per ten-second window and held the capture bit for 122 ms each time. All 84 restarts completed, with no TIM5 delays of at least 1 ms. The maximum simulated delay was 2 µs. TIM7 recorded 10,038 samples, zero overdue and zero gaps. The host tool read the report through a virtual serial port. This verifies scheduling in the model. It does not establish which hardware flag starts recovery, how fast the physical GIGA will run or whether the memory change prevents overruns.
 
 ## Still to verify
 
 - Native Windows tool installation, VS Code task execution, WinUSB and DFU handoff to USB serial.
-- Actual GT911 coordinates, panel orientation, GC2145 clock and signal polarity, correct colour order and stable frame capture.
-- Compare the local credentials privately with the working Arduino header. On v9, capture one `n` report through `End n`. Compare the two `WPA2 vs build` results with the join events. Confirm SDIO and firmware verification on cold boot and reset. Once associated, check DHCP, IPv6, DNS-SD and sustained requests while capturing and saving frames. Measure whether polling has a noticeable effect on frame rate.
+- Panel orientation, touch alignment, camera colour fidelity and stable frame rate relative to an external clock.
+- Run the [v8.6 interrupt test](README.md#9-measure-interrupt-delays) on the GIGA with live preview and no deliberate network or storage activity. Check the frame counts, TIM5 delays, DMA target, error flags and restarts together. Then repeat the [clock comparison](README.md#8-compare-the-clocks) and the combined storage test.
 - Confirm the saved files on a PC after reconnecting the drive. The GIGA readback can include data still in the drive's cache. Other flash drives and native Zephyr FAT32 writes still need separate hardware checks.
 
 A working Arduino/Mbed configuration is documented in [the board notes](../AGENTS.md). Zephyr uses different drivers. Results for one runtime do not establish hardware compatibility for the other.

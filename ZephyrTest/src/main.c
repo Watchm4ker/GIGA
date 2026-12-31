@@ -13,7 +13,7 @@
 static const struct device *const console = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
 static const struct device *const dcmi = DEVICE(dcmi);
 static uint16_t *screen;
-static uint8_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) dma_frames[2][FRAME_BYTES];
+static uint8_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) queued_frame[FRAME_BYTES];
 static uint16_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) preview[HEIGHT][WIDTH];
 static K_MUTEX_DEFINE(frame_lock);
 static atomic_t tx, ty;
@@ -89,8 +89,12 @@ static int start_camera(void)
 	if (rc) return rc;
 	if (fmt.pitch != WIDTH * 2 || fmt.width != WIDTH || fmt.height != HEIGHT ||
 	    fmt.pixelformat != VIDEO_PIX_FMT_RGB565) return -ENOTSUP;
-	for (int i = 0; i < 2; i++) {
-		struct video_buffer *b = video_import_buffer(dma_frames[i], FRAME_BYTES);
+	/* Zephyr 4.5.1 keeps the first buffer for circular DMA and copies
+	 * complete frames to the second one for the application.
+	 */
+	uint8_t *buffers[] = {camera_dma_frame, queued_frame};
+	for (size_t i = 0; i < ARRAY_SIZE(buffers); i++) {
+		struct video_buffer *b = video_import_buffer(buffers[i], FRAME_BYTES);
 		if (!b) return -ENOMEM;
 		b->type = VIDEO_BUF_TYPE_OUTPUT;
 		rc = video_enqueue(dcmi, b);
@@ -143,13 +147,15 @@ static void report(void)
 int main(void)
 {
 	printk("GIGA R1 M7 / Zephyr / early Wi-Fi\n");
+	clock_check_start();
 	network_start();
+	clock_check_after_wifi();
 	network_report();
 	display_rc = start_display();
 	touch_rc = device_init(DEVICE(gt911));
 	camera_rc = start_camera();
 	storage_start();
-	printk("n network, i devices, h heartbeat on/off, b swap bytes, u probe, w write test, s save BMP\n");
+	printk("n network, i devices, t clocks, j IRQ test, h heartbeat on/off, b swap bytes, u probe, w write test, s save BMP\n");
 	bool heartbeat = false;
 	int64_t next_report = 0, next_draw = 0;
 	int old_touch = 0;
@@ -159,6 +165,11 @@ int main(void)
 			switch (ch) {
 			case 'n': network_report(); break;
 			case 'i': report(); break;
+			case 'j': irq_probe_start(); break;
+			case 't':
+				if (irq_probe_running()) printk("Wait for End j\n");
+				else clock_check_report();
+				break;
 			case 'h':
 				heartbeat = !heartbeat;
 				next_report = k_uptime_get() + 5000;
@@ -169,7 +180,13 @@ int main(void)
 			default: break;
 			}
 		}
-		if (!camera_rc) capture();
+		irq_probe_poll();
+		if (!camera_rc) {
+			int rc = camera_dma_poll();
+
+			if (rc < 0) camera_rc = rc;
+			else if (!rc) capture();
+		}
 		int64_t now = k_uptime_get();
 		if (now >= next_draw) {
 			next_draw = now + 100;
