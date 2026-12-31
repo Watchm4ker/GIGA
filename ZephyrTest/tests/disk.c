@@ -29,13 +29,15 @@ int main(int argc, char **argv)
 	if (!sector_bytes) return 2;
 	if (fseek(disk, 0, SEEK_END)) return 3;
 	sectors = ftell(disk) / sector_bytes;
-	if (media_save(NULL) || writes) return 4;
+	if (media_save(NULL) || media_save_log("log", 3) || writes) return 4;
 	bool ok = media_probe(sectors, sector_bytes);
 	if (writes) return 5;
 	if (!ok) return media_save(NULL) || writes ? 9 : 1;
 	for (int i = 0; i < WIDTH * HEIGHT; i++) pixels[i] = (uint16_t)i;
 	if (!media_save(NULL) || !media_save(pixels) || !media_save(pixels) || !writes) return 6;
+	if (media_save_log("", 0) || !media_save_log("first\r\n", 7) ||
+	    !media_save_log((const char *)pixels, 8192)) return 10;
 	connected = false;
-	if (media_save(NULL)) return 7;
+	if (media_save(NULL) || media_save_log("log", 3)) return 7;
 	return fclose(disk) ? 8 : 0;
 }

@@ -46,12 +46,12 @@ def coap(host, port=5683):
     return validate(data[11:])
 
 
-def discover(expected=None):
+def discover(expected=None, hostname="giga-test"):
     from zeroconf import IPVersion, ServiceBrowser, ServiceStateChange, Zeroconf
     from threading import Event
     seen = Event()
     service = "_http._tcp.local."
-    instance = "giga-test." + service
+    instance = hostname + "." + service
 
     def found(zeroconf, service_type, name, state_change):
         if name.lower() == instance and state_change == ServiceStateChange.Added:
@@ -72,7 +72,7 @@ def discover(expected=None):
             if not seen.wait(8):
                 raise ValueError("No DNS-SD PTR for " + instance)
             info = zc.get_service_info(service, instance, timeout=6000)
-            if (not info or info.port != 80 or (info.server or "").lower() != "giga-test.local."
+            if (not info or info.port != 80 or (info.server or "").lower() != hostname + ".local."
                     or not info.parsed_addresses()):
                 raise ValueError("Missing DNS-SD address or invalid SRV record")
             if expected and expected not in info.parsed_addresses():
@@ -83,12 +83,12 @@ def discover(expected=None):
             browser.cancel()
 
 
-def diagnose(host):
+def diagnose(host, hostname="giga-test"):
     """Run all three checks even if a previous service timed out."""
     failed = []
     for label, method in (("HTTP TCP/80", http), ("CoAP UDP/5683", coap), ("DNS-SD", discover)):
         try:
-            result = method(host)
+            result = method(host, hostname) if label == "DNS-SD" else method(host)
         except (OSError, ValueError, client.HTTPException, ImportError) as exc:
             print(f"{label} FAIL {exc}", flush=True)
             failed.append(label)
@@ -182,6 +182,7 @@ def check_clocks(host, rounds):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--terminal", action="store_true", help="Use giga-terminal.local for DNS-SD")
     parser.add_argument("host", nargs="?", help="IPv4, hostname or unbracketed fe80::...%%index")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--discover", action="store_true", help="Verify DNS-SD over IPv4 first")
@@ -191,6 +192,7 @@ def main():
                       help="Compare PC time, Zephyr uptime and TIM2 with the camera preview running")
     parser.add_argument("--rounds", type=int)
     args = parser.parse_args()
+    hostname = "giga-terminal" if args.terminal else "giga-test"
     if args.diagnose:
         if args.rounds is not None:
             parser.error("--diagnose runs each check once. Omit --rounds.")
@@ -198,12 +200,12 @@ def main():
             host = str(ipaddress.IPv4Address(args.host or ""))
         except ValueError:
             parser.error("--diagnose requires the board's numeric IPv4 address from n")
-        return diagnose(host)
+        return diagnose(host, hostname)
     rounds = (20 if args.clock else 5) if args.rounds is None else args.rounds
     if not 1 <= rounds <= 100:
         parser.error("Use 1 to 100 rounds")
-    discovered = discover() if args.discover else None
-    host = args.host or discovered or "giga-test.local"
+    discovered = discover(hostname=hostname) if args.discover else None
+    host = args.host or discovered or hostname + ".local"
     if not host.isascii() or any(c.isspace() for c in host):
         parser.error("Use an address or hostname without a URL scheme or spaces")
     if host.lower().startswith("fe80:") and "%" not in host:

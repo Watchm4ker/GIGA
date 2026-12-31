@@ -1,5 +1,7 @@
 # GIGA R1 WiFi hardware test with Zephyr and VS Code
 
+For the two-node console see the [terminal guide](../Terminal/README.md). It shares this workspace and uses separate VS Code tasks, build output and hostname.
+
 Start here for a new **native Windows x64** workspace. The application runs on the STM32H747 **M7**. It exercises the GIGA Display Shield, GT911 touch controller, GC2145 camera, onboard Wi-Fi and USB-A storage together. USB-C provides programming and a serial console.
 
 The first milestone is a moving cyan bar and a reply to the serial command `i`. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
@@ -38,7 +40,7 @@ Use a **new, empty** directory. Keep the checkout name `GIGA`. These commands us
 ```powershell
 New-Item -ItemType Directory -Path C:\z
 Set-Location C:\z
-git clone --branch zephyr-v8-camera-dma https://github.com/Watchm4ker/GIGA.git GIGA
+git clone --branch main https://github.com/Watchm4ker/GIGA.git GIGA
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py setup
 ```
@@ -173,12 +175,13 @@ A successful `u` verifies the layout and a root-directory read. A save can still
 
 Keep the local credentials header and existing SDK. If `n` reported `No Wi-Fi interface` or `AIROC=-11` with `wifi=0`, the scan and join have not run. The v2 result `stage=whd-on WHD=0xffffff8c` together with `last=CMD53/-116` identifies a timeout waiting for [SDIO transfer completion](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1646-L1661). The two numbers encode the same error. Keep the mesh settings unchanged.
 
-For an existing workspace at `N:\Zephyr`, close the monitor and keep your working ignored `ZephyrTest\arduino_secrets.h`. Fetch and switch to the interrupt test branch the first time. If already on that branch, use `git -C .\GIGA pull --ff-only` instead. No west update or new library is required.
+For an existing V8.6 workspace at `N:\Zephyr`, close the monitor and keep your working ignored `ZephyrTest\arduino_secrets.h`. The hardware tests are on `main`. No west update or new library is required.
 
 ```powershell
 Set-Location N:\Zephyr
 git -C .\GIGA fetch origin
-git -C .\GIGA switch --track origin/zephyr-v8-camera-dma
+git -C .\GIGA switch main
+git -C .\GIGA pull --ff-only origin main
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py clean-build
 ```
 

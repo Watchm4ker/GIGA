@@ -1,0 +1,7 @@
+/private/
+node_config.py
+term_keys.h
+__pycache__/
+*.pyc
+*.so
+settings.toml

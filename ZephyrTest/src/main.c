@@ -1,4 +1,10 @@
 #include "test.h"
+#ifdef GIGA_TERMINAL
+#include "terminal.h"
+#else
+#define PREVIEW_X 80
+#define PREVIEW_Y 260
+#endif
 #include <zephyr/drivers/display.h>
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/drivers/uart.h>
@@ -28,6 +34,14 @@ static void touch(struct input_event *e, void *user_data)
 	if (e->type == INPUT_EV_ABS && e->code == INPUT_ABS_Y) atomic_set(&ty, e->value);
 	if (e->type == INPUT_EV_KEY && e->code == INPUT_BTN_TOUCH && e->value)
 		atomic_inc(&touches);
+#ifdef GIGA_TERMINAL
+	/* GT911 reports another press for every movement until release. */
+	static bool down;
+	if (e->type == INPUT_EV_KEY && e->code == INPUT_BTN_TOUCH) {
+		if (!down && e->value) terminal_press(atomic_get(&tx), atomic_get(&ty));
+		down = e->value != 0;
+	}
+#endif
 }
 INPUT_CALLBACK_DEFINE(DEVICE(gt911), touch, NULL);
 
@@ -57,10 +71,12 @@ static int start_display(void)
 	screen = display_get_framebuffer(lcd);
 	if (!screen) return -ENOMEM;
 	rect(0, 0, PANEL_W, PANEL_H, 0x0843);
+#ifndef GIGA_TERMINAL
 	const uint16_t bars[] = {0xf800, 0x07e0, 0x001f, 0xffff, 0x0000, 0xffe0};
 	for (int i = 0; i < ARRAY_SIZE(bars); i++) rect(i * 80, 0, 80, 120, bars[i]);
 	rect(76, 256, WIDTH + 8, HEIGHT + 8, 0xffff);
 	rect(80, 260, WIDTH, HEIGHT, 0);
+#endif
 	return display_blanking_off(lcd);
 }
 
@@ -117,7 +133,7 @@ static void capture(void)
 	for (int y = 0; y < HEIGHT; y++) {
 		for (int x = 0; x < WIDTH; x++, p += 2)
 			preview[y][x] = high_first ? sys_get_be16(p) : sys_get_le16(p);
-		if (screen) memcpy(screen + (y + 260) * PANEL_W + 80, preview[y], WIDTH * 2);
+		if (screen) memcpy(screen + (y + PREVIEW_Y) * PANEL_W + PREVIEW_X, preview[y], WIDTH * 2);
 	}
 	last_frame = k_uptime_get_32();
 	atomic_inc(&frames);
@@ -147,6 +163,9 @@ static void report(void)
 int main(void)
 {
 	printk("GIGA R1 M7 / Zephyr / early Wi-Fi\n");
+#ifdef GIGA_TERMINAL
+	terminal_start();
+#endif
 	clock_check_start();
 	network_start();
 	clock_check_after_wifi();
@@ -155,32 +174,46 @@ int main(void)
 	touch_rc = device_init(DEVICE(gt911));
 	camera_rc = start_camera();
 	storage_start();
+#ifdef GIGA_TERMINAL
+	printk("1 Feather2, 2 PicoW, p ping, + LED on, - LED off, r report, u probe, l log, s snapshot, n network, i devices\n");
+#else
 	printk("n network, i devices, t clocks, j IRQ test, h heartbeat on/off, b swap bytes, u probe, w write test, s save BMP\n");
+	int old_touch = 0;
+#endif
 	bool heartbeat = false;
 	int64_t next_report = 0, next_draw = 0;
-	int old_touch = 0;
 	for (;;) {
 		uint8_t ch;
 		if (device_is_ready(console) && !uart_poll_in(console, &ch)) {
 			switch (ch) {
 			case 'n': network_report(); break;
 			case 'i': report(); break;
+#ifndef GIGA_TERMINAL
 			case 'j': irq_probe_start(); break;
 			case 't':
 				if (irq_probe_running()) printk("Wait for End j\n");
 				else clock_check_report();
 				break;
+#else
+			case 't': clock_check_report(); break;
+#endif
 			case 'h':
 				heartbeat = !heartbeat;
 				next_report = k_uptime_get() + 5000;
 				printk("Heartbeat %s\n", heartbeat ? "on" : "off");
 				break;
 			case 'b': high_first = !high_first; report(); break;
+#ifdef GIGA_TERMINAL
+			default: terminal_key(ch); break;
+#else
 			case 'u': case 'w': case 's': storage_command(ch); break;
 			default: break;
+#endif
 			}
 		}
+#ifndef GIGA_TERMINAL
 		irq_probe_poll();
+#endif
 		if (!camera_rc) {
 			int rc = camera_dma_poll();
 
@@ -191,6 +224,9 @@ int main(void)
 		if (now >= next_draw) {
 			next_draw = now + 100;
 			bool live = (int)atomic_get(&frames) && (uint32_t)now - last_frame < 2000;
+#ifdef GIGA_TERMINAL
+			terminal_update(screen, live);
+#else
 			bool flags[] = {(int)atomic_get(&wifi_up), (int)atomic_get(&touches), live,
 					(int)atomic_get(&usb_ready)};
 			for (int i = 0; i < 4; i++)
@@ -203,6 +239,7 @@ int main(void)
 				printk("Touch %d,%d\n", x, y);
 				rect(x - 12, y - 12, 25, 25, 0xf81f);
 			}
+#endif
 		}
 		if (heartbeat && now >= next_report) {
 			report();

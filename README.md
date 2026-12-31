@@ -1,4 +1,12 @@
-# GIGA camera starter
+# Arduino GIGA R1 WiFi
+
+## Two-node diagnostic terminal
+
+The [terminal build and installation guide](Terminal/README.md) covers the Zephyr touchscreen console, private provisioning and both test nodes. Select **Feather2** (Adafruit ESP32 Feather V2, CircuitPython) or **PicoW** (Pico W, MicroPython) to inspect uptime and free memory, ping the device and control its LED. Keep the GC2145 preview running while saving snapshots and event logs to USB-A.
+
+The terminal is an opt-in build. The standard Zephyr build still runs the hardware diagnostics.
+
+## Arduino camera starter
 
 Preview a 320 × 240 RGB565 colour camera feed on the GIGA Display Shield. Tap anywhere to save a frame to a USB drive. The status lines show Wi-Fi, camera and storage activity. Images stay on the device and USB drive.
 

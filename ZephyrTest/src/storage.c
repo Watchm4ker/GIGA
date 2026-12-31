@@ -1,5 +1,10 @@
 /* The USB-A host and FatFs run exclusively on this thread. */
 #include "test.h"
+#ifdef GIGA_TERMINAL
+#include "terminal.h"
+static atomic_t operation;
+bool storage_busy(void) { return atomic_get(&operation) != 0; }
+#endif
 #include <zephyr/drivers/gpio.h>
 #include <stm32h7xx_hal.h>
 #include <tusb.h>
@@ -206,17 +211,40 @@ static void worker(void *a, void *b, void *c)
 				}
 			} else if (!atomic_get(&usb_ready) || !media_connected())
 				printk("Run u on this drive first\n");
-			else if (cmd == 's' && !copy_frame(snapshot))
+			else if (cmd == 's' && !copy_frame(snapshot)) {
 				printk("No fresh frame. Use w for a storage-only write test.\n");
-			else {
+#ifdef GIGA_TERMINAL
+				terminal_notice("No fresh camera frame");
+#endif
+			} else {
 				printk("Saving - leave drive connected\n");
-				if (!media_save(cmd == 's' ? snapshot : NULL)) {
+				bool ok;
+#ifdef GIGA_TERMINAL
+				if (cmd == 'l') {
+					/* Reuse this worker's private snapshot buffer. Release
+					 * the terminal lock before the first USB transfer. */
+					char *text = (char *)snapshot;
+					size_t bytes = terminal_log(text, sizeof(snapshot));
+					ok = media_save_log(text, bytes);
+				} else
+#endif
+					ok = media_save(cmd == 's' ? snapshot : NULL);
+				if (!ok) {
 					atomic_clear(&usb_ready);
 					printk("Write or verification failed. Check drive before retrying.\n");
 				} else {
 					atomic_inc(&saved);
+#ifdef GIGA_TERMINAL
+					terminal_notice(cmd == 's' ? "BMP verified" :
+							cmd == 'l' ? "Log verified" : "Test verified");
+#endif
 				}
 			}
+#ifdef GIGA_TERMINAL
+			if (failed || !atomic_get(&usb_ready)) terminal_notice("USB unavailable - check drive");
+			else if (cmd == 'u') terminal_notice("USB ready");
+			atomic_clear(&operation);
+#endif
 		}
 		k_msleep(1);
 	}
@@ -230,5 +258,19 @@ void storage_start(void)
 
 void storage_command(char cmd)
 {
+#ifdef GIGA_TERMINAL
+	int current = atomic_get(&state);
+	if (current == INIT_ERROR || current == TIMEOUT || current == IO_ERROR) {
+		terminal_notice("USB stopped - reset GIGA");
+		return;
+	}
+	if (cmd != 'u' && !atomic_get(&usb_ready)) {
+		terminal_notice("Probe USB first");
+		return;
+	}
+	if (!atomic_cas(&operation, 0, 1)) return;
+	if (k_msgq_put(&commands, &cmd, K_NO_WAIT)) atomic_clear(&operation);
+#else
 	if (k_msgq_put(&commands, &cmd, K_NO_WAIT)) printk("USB busy\n");
+#endif
 }

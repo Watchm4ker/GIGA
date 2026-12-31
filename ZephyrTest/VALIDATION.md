@@ -219,11 +219,18 @@ The [host simulation](tests/camera_recovery.c) exercises the production callback
 
 A separate Zephyr Cortex-M7 QEMU test on `mps2/an500` simulated the camera registers, HAL operations and frame events. It injected 42 faults per ten-second window and held the capture bit for 122 ms each time. All 84 restarts completed, with no TIM5 delays of at least 1 ms. The maximum simulated delay was 2 µs. TIM7 recorded 10,038 samples, zero overdue and zero gaps. The host tool read the report through a virtual serial port. This verifies scheduling in the model. It does not establish which hardware flag starts recovery, how fast the physical GIGA will run or whether the memory change prevents overruns.
 
+## Observed on the GIGA with v8.6
+
+The [camera DMA branch](https://github.com/Watchm4ker/GIGA/commit/6aec3650c7629dff86a5345a0f023159b0f41b10) produced 207 frames in each ten-second interval of the physical IRQ test. TIM5 recorded no delays of 1 ms or more and a 2 µs peak in the sampled interval. All 10,039 TIM7 samples were on time. AXI DMA showed zero faults, discards and recovery restarts.
+
+On the combined run the board mounted a GPT exFAT volume with 512-byte sectors and 128 KiB clusters. The device verified a test file and three BMPs by CRC32. The panel recorded 206 touch events. The quiet interval measured 20.68 fps and the loaded interval 20.69 fps. All 60 HTTP and 60 CoAP requests over IPv6 completed. Both timers tracked the PC at 0.999×. The later TIM5 report showed a 9 µs peak and no delays of 1 ms or more. There were 30 link-phase CMD52 errors, zero CMD53 errors and zero service polling errors. Keep the post-join CMD52 counter under observation.
+
+These are baseline measurements. The [terminal profile](../Terminal/README.md) requires a separate three-board test.
+
 ## Still to verify
 
 - Native Windows tool installation, VS Code task execution, WinUSB and DFU handoff to USB serial.
-- Panel orientation, touch alignment, camera colour fidelity and stable frame rate relative to an external clock.
-- Run the [v8.6 interrupt test](README.md#9-measure-interrupt-delays) on the GIGA with live preview and no deliberate network or storage activity. Check the frame counts, TIM5 delays, DMA target, error flags and restarts together. Then repeat the [clock comparison](README.md#8-compare-the-clocks) and the combined storage test.
+- Panel orientation, touch alignment and camera colour fidelity in the new dashboard.
 - Confirm the saved files on a PC after reconnecting the drive. The GIGA readback can include data still in the drive's cache. Other flash drives and native Zephyr FAT32 writes still need separate hardware checks.
 
 A working Arduino/Mbed configuration is documented in [the board notes](../AGENTS.md). Zephyr uses different drivers. Results for one runtime do not establish hardware compatibility for the other.

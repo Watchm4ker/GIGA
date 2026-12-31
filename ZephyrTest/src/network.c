@@ -1,4 +1,7 @@
 #include "test.h"
+#ifdef GIGA_TERMINAL
+#include "terminal.h"
+#endif
 #include <zephyr/net/coap.h>
 #include <zephyr/net/dns_sd.h>
 #include <zephyr/net/mdns_responder.h>
@@ -17,6 +20,10 @@
 
 static const uint8_t ssid[] = SECRET_SSID;
 static const uint8_t pass[] = SECRET_PASS;
+#ifdef GIGA_TERMINAL
+BUILD_ASSERT(sizeof(ssid) > 1 && sizeof(ssid) <= 33 && sizeof(pass) >= 9 && sizeof(pass) <= 64,
+	     "Set the local Wi-Fi header before building the terminal");
+#endif
 static const char txt[] = "\x06" "path=/";
 DNS_SD_REGISTER_TCP_SERVICE(giga_http, CONFIG_NET_HOSTNAME, "_http", "local", txt, 80);
 static K_SEM_DEFINE(scanned, 0, 1);
@@ -193,7 +200,18 @@ static void http(int server)
 	zsock_close(fd);
 }
 
-/* A single, read-only confirmable CoAP resource. No remote actions. */
+#ifdef GIGA_TERMINAL
+void terminal_address(char address[16])
+{
+	struct net_if *iface = radio_iface();
+	struct net_in_addr *ip = iface && atomic_get(&wifi_up) ?
+		net_if_ipv4_get_global_addr(iface, NET_ADDR_PREFERRED) : NULL;
+	if (!ip || !net_addr_ntop(NET_AF_INET, ip, address, 16))
+		strcpy(address, "No IPv4");
+}
+#endif
+
+/* Public GET /status and, in the terminal profile only, authenticated POST /term. */
 static void coap(int fd)
 {
 	struct net_sockaddr_storage peer;
@@ -205,6 +223,14 @@ static void coap(int fd)
 	int n = zsock_recvfrom(fd, buf, sizeof(buf), ZSOCK_MSG_DONTWAIT,
 			       (struct net_sockaddr *)&peer, &addrlen);
 	if (n >= 0) atomic_inc(&datagrams);
+#ifdef GIGA_TERMINAL
+	if (n >= 4 && n < sizeof(buf) && buf[1] == COAP_METHOD_POST) {
+		size_t len = terminal_post(buf, n, out);
+		if (len && zsock_sendto(fd, out, len, ZSOCK_MSG_DONTWAIT,
+				       (struct net_sockaddr *)&peer, addrlen) == len) atomic_inc(&coap_ok);
+		return;
+	}
+#endif
 	if (n <= 0 || n >= sizeof(buf) || coap_packet_parse(&req, buf, n, NULL, 0) ||
 	    coap_header_get_version(&req) != 1 || coap_header_get_type(&req) != COAP_TYPE_CON ||
 	    coap_header_get_code(&req) != COAP_METHOD_GET ||
@@ -294,7 +320,11 @@ done:
 	k_sem_give(&early);
 }
 
+#ifdef GIGA_TERMINAL
+static K_THREAD_STACK_DEFINE(stack, 10240);
+#else
 static K_THREAD_STACK_DEFINE(stack, 6144);
+#endif
 static struct k_thread thread;
 
 void network_start(void)

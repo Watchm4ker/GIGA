@@ -1,8 +1,21 @@
 cmake_minimum_required(VERSION 3.20.0)
+option(GIGA_TERMINAL "Build the two-node operator terminal" OFF)
+if(GIGA_TERMINAL)
+  set(terminal_dir "${CMAKE_CURRENT_SOURCE_DIR}/../Terminal")
+  list(APPEND EXTRA_CONF_FILE "${terminal_dir}/terminal.conf")
+endif()
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(giga_test)
 target_sources(app PRIVATE src/main.c src/partition.c src/media.c src/storage.c src/network.c
-                           src/clock_check.c src/tim5_clock.c src/irq_probe.c src/camera_dma.c)
+                           src/clock_check.c src/tim5_clock.c src/camera_dma.c)
+if(GIGA_TERMINAL)
+  target_compile_definitions(app PRIVATE GIGA_TERMINAL=1)
+  target_include_directories(app PRIVATE ${terminal_dir}/src ${terminal_dir}/private)
+  target_sources(app PRIVATE ${terminal_dir}/src/terminal.c ${terminal_dir}/src/dashboard.c
+                             ${terminal_dir}/src/auth.c ${terminal_dir}/src/session.c)
+else()
+  target_sources(app PRIVATE src/irq_probe.c)
+endif()
 
 # Give just the pinned DCMI driver's two callbacks private names. The HAL
 # resolves its weak callbacks to camera_dma.c. Good frames still use the

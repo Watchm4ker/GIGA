@@ -182,6 +182,80 @@
         "--discover"
       ],
       "problemMatcher": []
+    },
+    {
+      "label": "Terminal - Provision nodes",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "../Terminal/provision.py",
+        "${input:ipv4}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Terminal - Build",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "tools/board.py",
+        "build",
+        "--terminal"
+      ],
+      "problemMatcher": [
+        "$gcc"
+      ]
+    },
+    {
+      "label": "Terminal - Clean build",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "tools/board.py",
+        "clean-build",
+        "--terminal"
+      ],
+      "problemMatcher": [
+        "$gcc"
+      ]
+    },
+    {
+      "label": "Terminal - Flash M7",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "tools/board.py",
+        "flash",
+        "--terminal"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "Terminal - Diagnose services",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "tools/probe.py",
+        "--terminal",
+        "--diagnose",
+        "${input:ipv4}"
+      ],
+      "problemMatcher": []
     }
   ],
   "inputs": [

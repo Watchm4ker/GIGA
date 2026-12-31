@@ -1,4 +1,4 @@
-"""Build, validate and install just the GIGA M7 diagnostic image."""
+"""Build, validate and install the GIGA M7 bench or terminal image."""
 import argparse
 import configparser
 import hashlib
@@ -21,6 +21,7 @@ TOOLCHAIN = "arm-zephyr-eabi"
 WINDOWS = os.name == "nt"
 BUILD = APP / "build"
 OUT = BUILD / "zephyr"
+TERMINAL_BUILD = APP / "build-terminal"
 BOARD = "arduino_giga_r1/stm32h747xx/m7"
 SHIELD = "arduino_giga_display_shield"
 START, END = 0x08040000, 0x08100000
@@ -164,9 +165,15 @@ def setup(resume=False):
     print("Setup finished. Edit the ignored arduino_secrets.h before building for Wi-Fi.")
 
 
-def check_image(out=OUT):
+def check_image(out=OUT, terminal=False):
     from elftools.elf.elffile import ELFFile
     flags = (out / ".config").read_text(encoding="utf-8").splitlines()
+    host = "giga-terminal" if terminal else "giga-test"
+    if f'CONFIG_NET_HOSTNAME="{host}"' not in flags:
+        raise SystemExit("Incorrect firmware profile. Clean-build the requested image.")
+    if terminal and not {"CONFIG_PSA_WANT_ALG_HMAC=y", "CONFIG_PSA_WANT_ALG_SHA_256=y",
+                         "CONFIG_ENTROPY_STM32_RNG=y"}.issubset(flags):
+        raise SystemExit("Missing terminal authentication support.")
     for flag in ("BOARD_ARDUINO_GIGA_R1_STM32H747XX_M7", "USE_DT_CODE_PARTITION",
                  "SHIELD_ARDUINO_GIGA_DISPLAY_SHIELD", "VIDEO_GC2145",
                  "NET_IPV6", "WIFI_AIROC", "BOARD_SERIAL_BACKEND_CDC_ACM"):
@@ -209,25 +216,29 @@ def check_image(out=OUT):
     return binary
 
 
-def build(clean=False):
+def build(clean=False, terminal=False):
+    directory = TERMINAL_BUILD if terminal else BUILD
     os.environ["ZEPHYR_BASE"] = str(ROOT / "zephyr")
     os.environ["ZEPHYR_SDK_INSTALL_DIR"] = str(sdk_path())
     # Recompile on creation/removal of the private header as well as content changes.
-    stamp = BUILD / ".secrets-present"
+    stamp = directory / ".secrets-present"
     present = (APP / "arduino_secrets.h").is_file()
+    if terminal and (not present or not (APP.parent / "Terminal/private/term_keys.h").is_file()):
+        raise SystemExit("Set ZephyrTest/arduino_secrets.h and run Terminal/provision.py first.")
     mode = "always" if clean or present != stamp.exists() else "auto"
     if not present:
         print("No local arduino_secrets.h. Building for offline testing.", flush=True)
-    if mode == "auto" and (BUILD / "build.ninja").is_file():
-        west("build", "-d", "build", cwd=APP)
+    if mode == "auto" and (directory / "build.ninja").is_file():
+        west("build", "-d", directory.name, cwd=APP)
     else:
-        west("build", "-p", mode, "-b", BOARD, "--shield", SHIELD, "-d", "build", ".",
-             cwd=APP)
+        extra = ["--", "-DGIGA_TERMINAL=ON"] if terminal else []
+        west("build", "-p", mode, "-b", BOARD, "--shield", SHIELD, "-d", directory.name, ".",
+             *extra, cwd=APP)
     if present:
         stamp.touch()
     else:
         stamp.unlink(missing_ok=True)
-    return check_image()
+    return check_image(directory / "zephyr", terminal)
 
 
 def check_wifi(reference=None):
@@ -302,9 +313,9 @@ def one_giga(output):
         raise SystemExit("Expected one Arduino GIGA DFU 2341:0366 alt 0. Double-tap RST and check WinUSB.")
 
 
-def dfu(flash=False):
+def dfu(flash=False, terminal=False):
     if flash:
-        binary = build()
+        binary = build(terminal=terminal)
     tool = dfu_tool()
     listing = subprocess.run([tool, "-l"], text=True, errors="replace",
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -317,22 +328,25 @@ def dfu(flash=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--terminal", action="store_true", help="Use the separate Terminal image")
     parser.add_argument("action", choices=["setup", "resume", "build", "clean-build", "check",
                                            "check-wifi", "dfu", "flash", "ports", "monitor"])
     parser.add_argument("argument", nargs="?",
                         help="Monitor port or trusted Arduino header path for check-wifi")
     args = parser.parse_args()
+    if args.terminal and args.action not in ("build", "clean-build", "flash", "check"):
+        parser.error("--terminal applies to build, clean-build, flash or check")
     os.environ["PATH"] = str(Path(PY).parent) + os.pathsep + os.environ["PATH"]
     if args.action in ("setup", "resume"):
         setup(resume=args.action == "resume")
     elif args.action in ("build", "clean-build"):
-        build(args.action == "clean-build")
+        build(args.action == "clean-build", args.terminal)
     elif args.action == "check":
-        check_image()
+        check_image(TERMINAL_BUILD / "zephyr" if args.terminal else OUT, args.terminal)
     elif args.action == "check-wifi":
         check_wifi(args.argument)
     elif args.action in ("dfu", "flash"):
-        dfu(args.action == "flash")
+        dfu(args.action == "flash", args.terminal)
     elif args.action == "ports":
         run(PY, "-m", "serial.tools.list_ports", "-v")
     elif args.action == "monitor":

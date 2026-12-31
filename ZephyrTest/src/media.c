@@ -156,31 +156,32 @@ static void bmp_header(uint8_t *p)
 	put32(0x001f, p + 62);
 }
 
-static bool write_file(const uint16_t *snapshot)
+static bool write_file(const uint16_t *snapshot, const char *text, uint32_t length)
 {
 	bool image = snapshot != NULL;
 	char name[16];
 	UINT n;
 	if (image) bmp_header(data);
-	else for (unsigned i = 0; i < sizeof(data); i++) data[i] = (i * 13u) ^ (i >> 8);
-	uint32_t head = image ? 512 : sizeof(data);
+	else if (!text) for (unsigned i = 0; i < sizeof(data); i++) data[i] = (i * 13u) ^ (i >> 8);
+	const uint8_t *first = text ? (const uint8_t *)text : data;
+	uint32_t head = text ? length : image ? 512 : sizeof(data);
 	uint32_t size = head + (image ? FRAME_BYTES : 0);
-	uint32_t crc = crc_update(UINT32_MAX, data, head);
+	uint32_t crc = crc_update(UINT32_MAX, first, head);
 	if (image) crc = crc_update(crc, (const uint8_t *)snapshot, FRAME_BYTES);
 
 	activity = "create";
 	writing = true;
 	FRESULT rc = FR_EXIST;
 	for (int i = 0; i < 1000 && rc == FR_EXIST; i++) {
-		snprintk(name, sizeof(name), "GIGA%03d.%s", i, image ? "BMP" : "TST");
+		snprintk(name, sizeof(name), "GIGA%03d.%s", i, text ? "LOG" : image ? "BMP" : "TST");
 		rc = f_open(&file, name, FA_WRITE | FA_CREATE_NEW);
 	}
 	if (rc) {
 		printk("New file error=%d\n", rc);
 		return false;
 	}
-	activity = image ? "bmp-header" : "test-data";
-	bool ok = !f_write(&file, data, head, &n) && n == head;
+	activity = text ? "log" : image ? "bmp-header" : "test-data";
+	bool ok = !f_write(&file, first, head, &n) && n == head;
 	if (image && ok) {
 		activity = "pixels";
 		ok = !f_write(&file, snapshot, FRAME_BYTES, &n) && n == FRAME_BYTES;
@@ -204,11 +205,21 @@ static bool write_file(const uint16_t *snapshot)
 	return true;
 }
 
-bool media_save(const uint16_t *pixels)
+static bool save(const uint16_t *pixels, const char *text, uint32_t length)
 {
 	if (!verified || !media_connected()) return false;
-	bool ok = write_file(pixels);
+	bool ok = write_file(pixels, text, length);
 	writing = false;
 	if (!ok) verified = false;
 	return ok;
+}
+
+bool media_save(const uint16_t *pixels)
+{
+	return save(pixels, NULL, 0);
+}
+
+bool media_save_log(const char *text, uint32_t length)
+{
+	return text && length && length <= FRAME_BYTES && save(NULL, text, length);
 }

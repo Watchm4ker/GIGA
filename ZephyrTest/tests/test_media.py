@@ -130,7 +130,7 @@ class Media(unittest.TestCase):
         self.assertIn(f"sector bytes={sector} ", result.stdout)
         if cluster:
             self.assertIn(f"cluster bytes={cluster}", result.stdout)
-        for name in ["GIGA000.TST", "GIGA000.BMP", "GIGA001.BMP"]:
+        for name in ["GIGA000.TST", "GIGA000.BMP", "GIGA001.BMP", "GIGA000.LOG", "GIGA001.LOG"]:
             self.assertIn("Readback OK " + name, result.stdout)
         self.assertEqual(meta(), before)
         with disk.open("rb") as f:

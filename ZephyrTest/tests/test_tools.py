@@ -19,6 +19,25 @@ import probe
 
 
 class Guard(unittest.TestCase):
+    def test_terminal_requires_provisioning(self):
+        with TemporaryDirectory() as folder, patch.object(board, "APP", Path(folder) / "ZephyrTest"), \
+             patch.object(board, "sdk_path", return_value=Path(folder)), patch.object(board, "west") as west:
+            board.APP.mkdir()
+            (board.APP / "arduino_secrets.h").touch()
+            with self.assertRaisesRegex(SystemExit, "provision.py"):
+                board.build(terminal=True)
+            west.assert_not_called()
+
+    @unittest.skipUnless((board.TERMINAL_BUILD / "zephyr/zephyr.bin").exists(), "Build terminal first")
+    def test_separate_profiles(self):
+        out = board.TERMINAL_BUILD / "zephyr"
+        board.check_image(out, terminal=True)
+        with self.assertRaisesRegex(SystemExit, "profile"):
+            board.check_image(out)
+        if (board.OUT / "zephyr.bin").exists():
+            with self.assertRaisesRegex(SystemExit, "profile"):
+                board.check_image(board.OUT, terminal=True)
+
     def test_dfu_identity(self):
         good = 'Found DFU: [2341:0366] ver=0200, devnum=1, cfg=1, intf=0, alt=0, name="Flash"\n'
         board.one_giga(good + good.replace("alt=0", "alt=1"))
@@ -427,7 +446,7 @@ class Network(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "HTTP TCP/80, DNS-SD"):
                 probe.diagnose(address)
             udp.assert_called_once_with(address)
-            dns.assert_called_once_with(address)
+            dns.assert_called_once_with(address, "giga-test")
             self.assertTrue(any("CoAP UDP/5683 PASS" in str(c) for c in output.call_args_list))
 
     def test_discovery_uses_selected_lan(self):
@@ -449,6 +468,13 @@ class Network(unittest.TestCase):
             info.parsed_addresses.return_value = ["192.0.2.99"]
             with self.assertRaisesRegex(ValueError, "different board"):
                 probe.discover(address)
+            def terminal_announce(client, service, handlers):
+                handlers[0](client, service, "giga-terminal." + service, zeroconf.ServiceStateChange.Added)
+                return MagicMock()
+            browser.side_effect = terminal_announce
+            info.parsed_addresses.return_value = [address]
+            info.server = "giga-terminal.local."
+            self.assertEqual(probe.discover(address, "giga-terminal"), address)
 
     def test_bad_counter(self):
         with patch.object(probe, "http", return_value={"uptime_ms": 1, "http": 0}), \
