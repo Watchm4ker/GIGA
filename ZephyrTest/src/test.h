@@ -17,3 +17,7 @@ const char *storage_state(void);
 void storage_start(void);
 void storage_command(char cmd);
 bool copy_frame(uint16_t *pixels);
+void clock_check_start(void);
+void clock_check_after_wifi(void);
+void clock_check_report(void);
+int clock_check_read(uint32_t *us);

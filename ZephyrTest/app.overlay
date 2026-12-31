@@ -16,6 +16,17 @@
 &st7701 { zephyr,deferred-init; };
 &gt911 { zephyr,deferred-init; };
 
+/* Free-running reference for the M7 test. TIM2 gets 240 MHz on APB1.
+ * Leave the camera PWM on TIM1 and the kernel on SysTick. No pin output.
+ */
+&timers2 {
+	status = "okay";
+	st,prescaler = <239>;
+	clock_ref: counter {
+		status = "okay";
+	};
+};
+
 &timers1 {
 	status = "okay";
 	st,prescaler = <0>;

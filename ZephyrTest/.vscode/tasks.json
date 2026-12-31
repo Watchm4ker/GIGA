@@ -131,6 +131,20 @@
       "problemMatcher": []
     },
     {
+      "label": "GIGA - Compare clocks",
+      "type": "process",
+      "command": "${workspaceFolder}/../../.venv/bin/python",
+      "windows": {
+        "command": "${workspaceFolder}/../../.venv/Scripts/python.exe"
+      },
+      "args": [
+        "tools/probe.py",
+        "--clock",
+        "${input:clockHost}"
+      ],
+      "problemMatcher": []
+    },
+    {
       "label": "GIGA - Discover and probe",
       "type": "process",
       "command": "${workspaceFolder}/../../.venv/bin/python",
@@ -145,6 +159,11 @@
     }
   ],
   "inputs": [
+    {
+      "id": "clockHost",
+      "type": "promptString",
+      "description": "GIGA IPv4 or IPv6 address (include %index for fe80::)"
+    },
     {
       "id": "ipv4",
       "type": "promptString",

@@ -95,6 +95,37 @@ class RadioTransport(unittest.TestCase):
 
 @unittest.skipUnless((board.OUT / "zephyr.elf").exists(), "Build firmware first")
 class Radio(unittest.TestCase):
+    def test_reference_timer(self):
+        from elftools.elf.elffile import ELFFile
+        sys.path.insert(0, str(board.ROOT / "zephyr/scripts/dts/python-devicetree/src"))
+        self.addCleanup(sys.path.pop, 0)
+        from devicetree import dtlib
+        nodes = dtlib.DT(str(board.OUT / "zephyr.dts")).label2node
+        ref = nodes["clock_ref"]
+        self.assertIs(ref.parent, nodes["timers2"])
+        for label in ("timers1", "pwm1", "timers2", "clock_ref"):
+            self.assertEqual(nodes[label].props["status"].to_string(), "okay")
+        rcc = nodes["rcc"].props
+        pll = nodes["pll"].props
+        hse = pll["clocks"].to_node().props["clock-frequency"].to_num()
+        sysclk = hse * pll["mul-n"].to_num() // pll["div-m"].to_num() // pll["div-p"].to_num()
+        cpu = sysclk // rcc["d1cpre"].to_num()
+        self.assertEqual(cpu, 480_000_000)
+        self.assertEqual(rcc["d2ppre1"].to_num(), 2)
+        timer_hz = cpu // rcc["hpre"].to_num()  # APB1 /2 doubles back for TIM2
+        self.assertEqual(timer_hz, 240_000_000)
+        self.assertEqual(timer_hz // (ref.parent.props["st,prescaler"].to_num() + 1), 1_000_000)
+        config = (board.OUT / ".config").read_text().splitlines()
+        for flag in ("CONFIG_CORTEX_M_SYSTICK=y", "CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC=480000000",
+                     "CONFIG_SYS_CLOCK_TICKS_PER_SEC=10000", "CONFIG_TICKLESS_KERNEL=y",
+                     "CONFIG_COUNTER_TIMER_STM32=y", "CONFIG_CORTEX_M_DWT=y"):
+            self.assertIn(flag, config)
+        with (board.OUT / "zephyr.elf").open("rb") as f:
+            symbols = ELFFile(f).get_section_by_name(".symtab")
+            for name in ("clock_check_report", "clock_check_read", "arch_timing_counter_get",
+                         "counter_stm32_start", "sys_clock_isr"):
+                self.assertTrue(symbols.get_symbol_by_name(name), name)
+
     def test_network_services(self):
         from elftools.elf.elffile import ELFFile
         config = dict(line.split("=", 1) for line in (board.OUT / ".config").read_text().splitlines()
@@ -198,6 +229,53 @@ class USBHost(unittest.TestCase):
             start = table["st_value"] - board.START
             image = (board.OUT / "zephyr.bin").read_bytes()
             self.assertTrue(struct.pack("<I", hook | 1) in image[start:start + table["st_size"]])
+
+
+class ClockCheck(unittest.TestCase):
+    def sample(self, sec, requests=0, kernel=1, tim2=1, latency=0.002):
+        report = dict(uptime_ms=int(sec * kernel * 1000), http=requests,
+                      tim2_us=int(sec * tim2 * 1e6) % 2**32, tim2_rc=0, frames=0)
+        return sec - latency / 2, report, sec + latency / 2
+
+    def test_comparison(self):
+        with patch("builtins.print"):
+            def check(**kwargs):
+                return probe.clock_interval("Test", self.sample(0), self.sample(10, 1, **kwargs))
+            self.assertIsNone(check())
+            self.assertIn("kernel outside", check(kernel=0.502))
+            self.assertIn("kernel, TIM2 outside", check(kernel=0.5, tim2=0.5))
+            self.assertIn("TIM2 outside", check(tim2=0))
+            self.assertIn("inconclusive", check(latency=2))
+            # The two endpoint requests account for this difference.
+            self.assertIsNone(check(kernel=0.97, latency=0.4))
+
+    def test_wrap_and_restart(self):
+        with patch("builtins.print"):
+            self.assertIsNone(probe.clock_interval("Wrap", self.sample(4293), self.sample(4303, 1)))
+            with self.assertRaisesRegex(ValueError, "restarted"):
+                probe.clock_interval("Reset", self.sample(10, 4), self.sample(20, 1))
+            with self.assertRaisesRegex(ValueError, "suspended"):
+                probe.clock_interval("Stall", self.sample(10), self.sample(5000, 1))
+
+    def test_old_image_and_timer_errors(self):
+        for data, error in (({}, "v8.2"), (dict(tim2_us=0, tim2_rc=-19), "unavailable"),
+                            (dict(tim2_us=-1, tim2_rc=0), "Invalid TIM2")):
+            with patch.object(probe, "http", return_value=data), self.assertRaisesRegex(ValueError, error):
+                probe.clock_sample("::1")
+
+    def test_loaded_interval_still_runs_on_skew(self):
+        samples = [self.sample(i, n, kernel=0.5) for n, i in enumerate((0, 10, 24))]
+        with patch.object(probe, "clock_sample", side_effect=samples), \
+             patch.object(probe.time, "sleep"), patch.object(probe, "exercise") as load, \
+             patch("builtins.print"), self.assertRaisesRegex(ValueError, "Quiet kernel.*Loaded kernel"):
+            probe.check_clocks("::1", 20)
+        load.assert_called_once_with("::1", 20, verbose=False)
+
+    def test_clock_cli(self):
+        with patch.object(sys, "argv", ["probe.py", "--clock", "fe80::1%13"]), \
+             patch.object(probe, "check_clocks") as check:
+            probe.main()
+        check.assert_called_once_with("fe80::1%13", 20)
 
 
 class Network(unittest.TestCase):

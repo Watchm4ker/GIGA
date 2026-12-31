@@ -113,13 +113,21 @@ void network_report(void)
 	printk("End n\n");
 }
 
+#define STATUS_BYTES 224
+
 static int status(char *out, size_t capacity)
 {
+	uint32_t us;
+	int rc = clock_check_read(&us);
+	uint32_t ms = k_uptime_get_32();
+
 	return snprintk(out, capacity,
 		"{\"board\":\"GIGA-R1\",\"uptime_ms\":%u,\"frames\":%d,\"touches\":%d,"
-		"\"mounted\":%d,\"saved\":%d,\"http\":%d,\"coap\":%d}\n",
-		k_uptime_get_32(), (int)atomic_get(&frames), (int)atomic_get(&touches),
-		(int)atomic_get(&usb_ready), (int)atomic_get(&saved), (int)atomic_get(&http_ok), (int)atomic_get(&coap_ok));
+		"\"mounted\":%d,\"saved\":%d,\"http\":%d,\"coap\":%d,"
+		"\"tim2_us\":%u,\"tim2_rc\":%d}\n",
+		ms, (int)atomic_get(&frames), (int)atomic_get(&touches),
+		(int)atomic_get(&usb_ready), (int)atomic_get(&saved),
+		(int)atomic_get(&http_ok), (int)atomic_get(&coap_ok), us, rc);
 }
 
 static int listen_on(bool ipv6, bool tcp)
@@ -157,7 +165,7 @@ static void http(int server)
 	int fd = zsock_accept(server, NULL, NULL);
 	if (fd < 0) return;
 	atomic_inc(&accepted);
-	char request[1024], body[192], reply[384];
+	char request[1024], body[STATUS_BYTES], reply[384];
 	size_t used = 0;
 	int64_t until = k_uptime_get() + 1400;
 	while (used < sizeof(request) - 1 && k_uptime_get() < until) {
@@ -193,7 +201,7 @@ static void coap(int fd)
 	uint8_t buf[256], out[256];
 	struct coap_packet req, ack;
 	struct coap_option path[2];
-	char body[192];
+	char body[STATUS_BYTES];
 	int n = zsock_recvfrom(fd, buf, sizeof(buf), ZSOCK_MSG_DONTWAIT,
 			       (struct net_sockaddr *)&peer, &addrlen);
 	if (n >= 0) atomic_inc(&datagrams);

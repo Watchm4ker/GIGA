@@ -143,13 +143,15 @@ static void report(void)
 int main(void)
 {
 	printk("GIGA R1 M7 / Zephyr / early Wi-Fi\n");
+	clock_check_start();
 	network_start();
+	clock_check_after_wifi();
 	network_report();
 	display_rc = start_display();
 	touch_rc = device_init(DEVICE(gt911));
 	camera_rc = start_camera();
 	storage_start();
-	printk("n network, i devices, h heartbeat on/off, b swap bytes, u probe, w write test, s save BMP\n");
+	printk("n network, i devices, t clocks, h heartbeat on/off, b swap bytes, u probe, w write test, s save BMP\n");
 	bool heartbeat = false;
 	int64_t next_report = 0, next_draw = 0;
 	int old_touch = 0;
@@ -159,6 +161,7 @@ int main(void)
 			switch (ch) {
 			case 'n': network_report(); break;
 			case 'i': report(); break;
+			case 't': clock_check_report(); break;
 			case 'h':
 				heartbeat = !heartbeat;
 				next_report = k_uptime_get() + 5000;

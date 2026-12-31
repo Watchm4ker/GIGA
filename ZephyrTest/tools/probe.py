@@ -100,7 +100,7 @@ def diagnose(host):
     print("PASS HTTP, CoAP and DNS-SD")
 
 
-def exercise(host, rounds):
+def exercise(host, rounds, *, verbose=True):
     previous = None
     for i in range(rounds):
         for label, method in (("http", http), ("coap", coap)):
@@ -113,10 +113,68 @@ def exercise(host, rounds):
             if previous and report[previous_method] <= previous[previous_method]:
                 raise ValueError(f"{previous_method} request counter did not advance")
             previous, previous_method = report, label
-            print(f"{i + 1} {label.upper()} {report}", flush=True)
+            if verbose:
+                print(f"{i + 1} {label.upper()} {report}", flush=True)
         if i + 1 < rounds:
             time.sleep(0.7)
     print(f"PASS {host} responded to {rounds} HTTP and {rounds} CoAP requests")
+
+
+def clock_sample(host):
+    before = time.perf_counter()
+    report = http(host)
+    after = time.perf_counter()
+    if "tim2_us" not in report or "tim2_rc" not in report:
+        raise ValueError("Missing TIM2 readings. Flash the v8.2 clock test and send t.")
+    if type(report["tim2_rc"]) is not int or report["tim2_rc"] != 0:
+        raise ValueError(f"TIM2 unavailable (rc={report['tim2_rc']}). Send t.")
+    if type(report["tim2_us"]) is not int or not 0 <= report["tim2_us"] < 2**32:
+        raise ValueError("Invalid TIM2 sample")
+    return before, report, after
+
+
+def clock_interval(label, first, last):
+    # Each board sample falls between a PC request and its reply. Bound
+    # elapsed time without assuming equal latency in the two directions.
+    start, a, received = first
+    sent, b, end = last
+    low, high = sent - received, end - start
+    if low <= 0 or high < low or high >= 2**32 / 1e6:
+        raise ValueError("Invalid interval or PC suspended during clock test")
+    if b["http"] <= a["http"] or b["uptime_ms"] < a["uptime_ms"]:
+        raise ValueError("Counters restarted or uptime wrapped. Repeat the test.")
+    pc = (low + high) / 2
+    uncertainty = (high - low) / 2
+    kernel = (b["uptime_ms"] - a["uptime_ms"]) / 1000
+    # A 32-bit 1 MHz counter rolls over every 71.6 minutes.
+    timer = ((b["tim2_us"] - a["tim2_us"]) % 2**32) / 1e6
+    print(f"{label} PC={pc:.3f}s +/-{uncertainty:.3f}s "
+          f"kernel={kernel:.3f}s ({kernel/pc:.3f}x) TIM2={timer:.3f}s ({timer/pc:.3f}x) "
+          f"frames={b['frames'] - a['frames']}", flush=True)
+    # Screen for large discrepancies. This is not oscillator calibration.
+    if uncertainty > pc * 0.05:
+        return f"{label} inconclusive (wide request timing bounds)"
+    bad = [name for name, duration in (("kernel", kernel), ("TIM2", timer))
+           if not low * 0.98 - 0.002 <= duration <= high * 1.02 + 0.002]
+    if bad:
+        return f"{label} {', '.join(bad)} outside PC bounds with 2% allowance"
+    return None
+
+
+def check_clocks(host, rounds):
+    first = clock_sample(host)
+    print("Quiet for 10 seconds. Leave the preview running.", flush=True)
+    time.sleep(10)
+    middle = clock_sample(host)
+    quiet = clock_interval("Quiet", first, middle)
+    print(f"Running {rounds} HTTP and CoAP pairs...", flush=True)
+    exercise(host, rounds, verbose=False)
+    last = clock_sample(host)
+    loaded = clock_interval("Loaded", middle, last)
+    failures = [reason for reason in (quiet, loaded) if reason]
+    if failures:
+        raise ValueError("Clock check - " + " / ".join(failures))
+    print("PASS Both clocks tracked the PC within the test allowance")
 
 
 def main():
@@ -126,6 +184,8 @@ def main():
     mode.add_argument("--discover", action="store_true", help="Verify DNS-SD over IPv4 first")
     mode.add_argument("--diagnose", action="store_true",
                       help="Test HTTP, CoAP and DNS-SD independently using the board's IPv4 address")
+    mode.add_argument("--clock", action="store_true",
+                      help="Compare PC time, Zephyr uptime and TIM2, first quiet then under traffic")
     parser.add_argument("--rounds", type=int)
     args = parser.parse_args()
     if args.diagnose:
@@ -136,7 +196,7 @@ def main():
         except ValueError:
             parser.error("--diagnose requires the board's numeric IPv4 address from n")
         return diagnose(host)
-    rounds = 5 if args.rounds is None else args.rounds
+    rounds = (20 if args.clock else 5) if args.rounds is None else args.rounds
     if not 1 <= rounds <= 100:
         parser.error("Use 1 to 100 rounds")
     discovered = discover() if args.discover else None
@@ -145,6 +205,14 @@ def main():
         parser.error("Use an address or hostname without a URL scheme or spaces")
     if host.lower().startswith("fe80:") and "%" not in host:
         parser.error("Include the local interface index, for example fe80::1234%12")
+    if args.clock:
+        if not args.host or rounds < 5:
+            parser.error("--clock requires the board's numeric address and at least 5 rounds")
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            parser.error("--clock requires a numeric IPv4 or IPv6 address")
+        return check_clocks(host, rounds)
     exercise(host, rounds)
 
 

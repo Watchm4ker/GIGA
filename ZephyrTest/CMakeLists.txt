@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.20.0)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(giga_test)
-target_sources(app PRIVATE src/main.c src/partition.c src/media.c src/storage.c src/network.c)
+target_sources(app PRIVATE src/main.c src/partition.c src/media.c src/storage.c src/network.c
+                           src/clock_check.c)
 
 # WHD embeds the 1DX text as binary and converts only LF to NUL. A Windows
 # checkout can insert CR bytes into the fields and change the RAM placement.

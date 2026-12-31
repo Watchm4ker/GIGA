@@ -8,12 +8,12 @@ A separate Linux x86-64 workspace was initialized from this manifest using Pytho
 
 | Configuration | Flash of 786,432 | Internal RAM of 524,288 | SDRAM of 8,388,608 |
 | --- | ---: | ---: | ---: |
-| No secrets header | 728,892 | 234,741 | 1,382,400 |
-| Test SSID and dummy passphrase | 735,720 | 241,269 | 1,382,400 |
+| No secrets header | 731,728 | 234,805 | 1,382,400 |
+| Test SSID and dummy passphrase | 738,616 | 241,333 | 1,382,400 |
 
 Both images started at `0x08040000` and passed the vector and ELF-to-binary checks. A full build reported one unused local variable, `errors`, in upstream `drivers/sdhc/sdhc_stm32.c` with logging disabled. The Windows x64 dfu-util archive's hash, filename and extraction were checked on Linux. No board was flashed.
 
-All 34 host tests passed for both v8.1 images. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+All 40 host tests passed for each v8.2 build, including an extra offline build with CRLF line endings in the radio configuration. The two offline binaries were byte-identical. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
 
 The radio tests check the generated device tree for the SDMMC1 radio and clock divisors, confirm that the startup hooks and timing adapter survived linking and compare the embedded CYW4343W firmware, 1DX NVRAM and regulatory data with their sources. These hooks depend on the pinned Zephyr SD stack and Infineon driver. Recheck them when updating the manifest.
 
@@ -29,7 +29,7 @@ Separate host simulations exercised the pinned Zephyr SDIO helper with multibloc
 
 A mock console clock checked the default silence, one-shot `i`, `h` on and off, and five-second intervals. The connected, failed join, unavailable radio and offline report simulations reached `End n`. Each group fit within 512 bytes after CRLF conversion, including a simulated mismatch. Test the actual USB scheduling and serial monitor on the board.
 
-A separate offline build used the Murata text checked out by Git with `core.autocrlf=true`. This increased the file from 634 to 674 bytes. The [pinned WHD reader](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/resources/resource_imp/whd_resources.c#L262-L281) replaces LF with NUL and leaves CR in the fields. With build-time LF normalization the entire offline flash image was byte-identical to the LF build. All 34 tests passed again. The v3 log did not record the input size, so it cannot establish which line endings were present.
+A separate offline build used the Murata text checked out by Git with `core.autocrlf=true`. This increased the file from 634 to 674 bytes. The [pinned WHD reader](https://github.com/zephyrproject-rtos/hal_infineon/blob/eae914ed1ad0b54af28191d13da9b8e98fb5cb2b/whd-expansion/WHD/COMPONENT_WIFI5/resources/resource_imp/whd_resources.c#L262-L281) replaces LF with NUL and leaves CR in the fields. With build-time LF normalization the entire offline flash image was byte-identical to the LF build. All 40 tests passed again. The v3 log did not record the input size, so it cannot establish which line endings were present.
 
 An ELF check verifies that TinyUSB's driver table calls the transfer guard and that the control, mass storage and data buffers are 32-byte aligned in AXI SRAM. Separate local simulations exercised a short data transfer, bad status, wrong direction, command failure, disconnection, timeouts in each USB phase, and a late completion after lockout. A simulated SDIO transport checked the radio hooks with lengths 1 through 1024, the two pinned resource sizes, all 256 high-byte patterns of the R5 status, response type restoration and interruption without a retry. These simulations do not model hardware timing or the radio's memory interface.
 
@@ -111,11 +111,25 @@ After restoring the earlier working local header, the board joined the strongest
 
 The board recorded 13 CMD52 failures after association. The last was an F1 sleep register read with `rc=-116`. CMD53, R5 and padded transfer errors were zero. All firmware and NVRAM bytes verified. The polling failure was reproducible independently of the SDIO transport.
 
+## Observed on the GIGA with v8.1
+
+The IPv4 diagnostic passed HTTP, CoAP and DNS-SD on the mesh. The reply included both IPv6 addresses. Separate numeric tests succeeded for ten HTTP and ten CoAP requests each over unique-local IPv6 and scoped link-local IPv6. DNS-SD was tested over IPv4.
+
+The combined unique-local IPv6 test passed all 60 HTTP and 60 CoAP rounds. The board reported a live GC2145 preview, 174 touch events, a mounted GPT exFAT volume and one verified save. The serial report showed 6,247 polls without an error. There were 166 post-association CMD52 errors, the last on an F1 sleep register read. No CMD53, R5, padded transfer or WHD read failures were reported.
+
+The PC measured 50.748 s between the two outer HTTP samples and Zephyr uptime advanced by 25.475 s, a ratio of 0.502. The 366 additional frames correspond to approximately 7.21 frames per PC second. Endpoint network latency was not bounded in this first test. The result motivates a separate time reference before changing any system clocks.
+
+## Clock checks on the host with v8.2
+
+The build tests verify TIM2's parent, prescaler and clock tree, the unchanged SysTick and tickless settings, the TIM1 camera PWM and the linked DWT and timer routines. The PC probe tests cover rollover, reset, an unavailable timer, endpoint latency and different rates. A separate loopback run used real sockets and synthetic board clocks, with 20 HTTP/CoAP pairs and three timestamp requests in each run. The IPv6 run flagged the simulated 0.502 kernel rate in both periods. The IPv4 run accepted matching 1.0 rates. Both crossed the simulated TIM2 rollover.
+
+Zephyr 4.5.1 native simulation used the v8.2 service handlers with a fixed TIM2 sample in place of hardware and a loopback interface in place of Wi-Fi. Ten rounds on each IP family produced 20 HTTP and 20 CoAP responses containing the new fields. The mDNS query received a response and the service loop recorded zero poll errors. The physical clock measurement remains open.
+
 ## Still to verify
 
 - Native Windows tool installation, VS Code task execution, WinUSB and DFU handoff to USB serial.
-- Actual GT911 coordinates, panel orientation, GC2145 clock and signal polarity, correct colour order and stable frame capture.
-- Run the [services diagnostic](README.md#quick-check) on the GIGA and compare the `n` reports. Check IPv4 and scoped IPv6 requests under sustained load, DNS-SD across the mesh, and the post-association CMD52 count while capturing and saving frames.
+- Panel orientation, touch alignment, camera colour fidelity and stable frame rate relative to an external clock.
+- Run the [clock comparison](README.md#8-compare-the-clocks) on the physical GIGA. Compare the early Wi-Fi interval with normal operation, then check sustained service and USB operation with the clock instrumentation present.
 - Confirm the saved files on a PC after reconnecting the drive. The GIGA readback can include data still in the drive's cache. Other flash drives and native Zephyr FAT32 writes still need separate hardware checks.
 
 A working Arduino/Mbed configuration is documented in [the board notes](../AGENTS.md). Zephyr uses different drivers. Results for one runtime do not establish hardware compatibility for the other.
