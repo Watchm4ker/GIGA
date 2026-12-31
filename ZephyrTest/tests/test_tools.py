@@ -297,7 +297,7 @@ class ClockCheck(unittest.TestCase):
                 probe.clock_interval("Stall", self.sample(10), self.sample(5000, 1))
 
     def test_old_image_and_timer_errors(self):
-        for data, error in (({}, "v8.4"), (dict(tim2_us=0, tim2_rc=-19), "unavailable"),
+        for data, error in (({}, "v8.5"), (dict(tim2_us=0, tim2_rc=-19), "unavailable"),
                             (dict(tim2_us=-1, tim2_rc=0), "Invalid TIM2")):
             with patch.object(probe, "http", return_value=data), self.assertRaisesRegex(ValueError, error):
                 probe.clock_sample("::1")

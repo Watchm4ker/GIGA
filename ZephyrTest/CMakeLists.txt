@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20.0)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(giga_test)
 target_sources(app PRIVATE src/main.c src/partition.c src/media.c src/storage.c src/network.c
-                           src/clock_check.c src/tim5_clock.c)
+                           src/clock_check.c src/tim5_clock.c src/irq_probe.c)
 
 # Reuse the tickless core from the Zephyr revision pinned in west.yml.
 set_property(SOURCE src/tim5_clock.c APPEND PROPERTY INCLUDE_DIRECTORIES

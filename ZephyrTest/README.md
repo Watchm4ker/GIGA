@@ -4,7 +4,7 @@ Start here for a new **native Windows x64** workspace. The application runs on t
 
 The first milestone is a moving cyan bar and a reply to the serial command `i`. Then check each peripheral separately before running the combined test. The original Arduino sketches are still in this repository. This build uses upstream Zephyr directly. You can leave the Arduino IDE, Mbed installation, Raspberry Pi and WSL out of this setup.
 
-**TIM5 clock test v8.4** builds on [v8.3](https://github.com/Watchm4ker/GIGA/commit/7be55a22f8a5e167e442091371037f38d79b6e3a). Zephyr counted almost all the time inside the camera callback but only 62–64% of elapsed time overall. This branch uses TIM5 for kernel timekeeping. It retains the v8.3 camera priority, TIM2 reference, CPU speed, tick rate, network and storage settings. For an existing workspace, [update the build](#updating-an-existing-workspace) and [run the clock comparison](#8-compare-the-clocks). See the [measurements](VALIDATION.md#observed-on-the-giga-with-v83).
+**Interrupt delay test v8.5** builds on [v8.4](https://github.com/Watchm4ker/GIGA/commit/5a3b74a3ac7c9dd940edd577258bf4b9aef2e27d). Both clock checks passed on the GIGA. A later reading showed a 128.358 ms delay in servicing the TIM5 interrupt. This branch keeps TIM5 as the kernel timer and adds an optional 20-second serial test. [Update the build](#updating-an-existing-workspace), then [run the IRQ test](#9-measure-interrupt-delays). See the [bench results](VALIDATION.md#observed-on-the-giga-with-v84).
 
 ## 1. Install the Windows tools
 
@@ -38,7 +38,7 @@ Use a **new, empty** directory. Keep the checkout name `GIGA`. These commands us
 ```powershell
 New-Item -ItemType Directory -Path C:\z
 Set-Location C:\z
-git clone --branch zephyr-v8-tim5 https://github.com/Watchm4ker/GIGA.git GIGA
+git clone --branch zephyr-v8-irq-probe https://github.com/Watchm4ker/GIGA.git GIGA
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py setup
 ```
@@ -140,6 +140,7 @@ Wi-Fi scans before joining. V8 selects the strongest eligible mesh node for this
 | `h` | Toggle the five-second serial heartbeat. The reply confirms on or off. Reset returns to quiet mode. The display animation and capture run in either mode. |
 | Touch | Tap the corners and centre. Look for a magenta marker and changing serial coordinates. The live preview can redraw over a marker. Touch never writes to storage. |
 | Camera | Cover and uncover the lens. The centre preview changes, `frames` advances and `i` says `live`. The GC2145 uses I²C address `0x3C` and 320 × 240 RGB565, high byte first. Use `b` to toggle byte order if colours are wrong. |
+| `j` | Run two consecutive ten-second intervals, one with TIM7 off and one with sampling enabled. See [section 9](#9-measure-interrupt-delays). |
 | `t` | Report clocks, timer interrupt delays, camera timings and the startup and awake checks. This starts a fresh TIM5 delay measurement. See [section 8](#8-compare-the-clocks). |
 | `n` | Wait for `End n`. With credentials, look for `up=0 scan=0`, at least one match, `join=0 link=1`, DHCP IPv4, a preferred `fe80::` address and `listeners=4/4`. A dash means no preferred address yet. `-115` means pending or unattempted. A second report is read-only. Reset to retry a failed join. |
 | `u` | Insert a backed-up **exFAT** test drive in USB-A. Wait for `detected` and send `u`. Look for `Read-only OK GPT exFAT`, `Read-only OK MBR exFAT` or `Read-only OK unpartitioned exFAT`, followed by the sector and cluster sizes. FAT32 still works with the same commands. |
@@ -172,18 +173,18 @@ A successful `u` verifies the layout and a root-directory read. A save can still
 
 Keep the local credentials header and existing SDK. If `n` reported `No Wi-Fi interface` or `AIROC=-11` with `wifi=0`, the scan and join have not run. The v2 result `stage=whd-on WHD=0xffffff8c` together with `last=CMD53/-116` identifies a timeout waiting for [SDIO transfer completion](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/sdhc/sdhc_stm32.c#L1646-L1661). The two numbers encode the same error. Keep the mesh settings unchanged.
 
-For an existing workspace at `N:\Zephyr`, close the monitor and keep your working ignored `ZephyrTest\arduino_secrets.h`. Fetch and switch to the TIM5 branch the first time. If already on that branch, use `git -C .\GIGA pull --ff-only` instead. No west update or new library is required.
+For an existing workspace at `N:\Zephyr`, close the monitor and keep your working ignored `ZephyrTest\arduino_secrets.h`. Fetch and switch to the interrupt test branch the first time. If already on that branch, use `git -C .\GIGA pull --ff-only` instead. No west update or new library is required.
 
 ```powershell
 Set-Location N:\Zephyr
 git -C .\GIGA fetch origin
-git -C .\GIGA switch --track origin/zephyr-v8-tim5
+git -C .\GIGA switch --track origin/zephyr-v8-irq-probe
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\board.py clean-build
 ```
 
 Check the `GIGA 1DX NVRAM` build line for `embedded=634 bytes`. With Windows line endings you may see `input=674`. The build removes the extra carriage returns from a private build copy. No Git settings or west module files need changing.
 
-After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7 and reconnect the monitor. For clock testing, continue at [section 8](#8-compare-the-clocks). For a radio-only check, leave USB-A empty. Once the preview starts, type `n` and save the report through `End n`. If the join is pending, wait 10 seconds and send `n` again. A reset starts a new scan. Startup diagnostics work even on an offline build. If the v8 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
+After `Image OK`, follow [section 5](#5-install-with-the-arduino-dfu-bootloader) to flash the M7. Leave the monitor closed for the [IRQ test](#9-measure-interrupt-delays). For clock testing, continue at [section 8](#8-compare-the-clocks). For a radio-only check, leave USB-A empty. Once the preview starts, type `n` and save the report through `End n`. If the join is pending, wait 10 seconds and send `n` again. A reset starts a new scan. Startup diagnostics work even on an offline build. If the v8 banner is missing, verify that you flashed the rebuilt image and opened the correct COM port.
 
 | Report | What to check |
 | --- | --- |
@@ -298,7 +299,7 @@ The board passes the combined check when the square keeps moving, the preview st
 
 ## 8. Compare the clocks
 
-1. Wait for a live preview. Send `t` once over USB-C. Save all seven lines from `Clock v8.4` through `Awake`. Look for `TIM5 Hz=240000000`, `TIM2=1000000 Hz rc=0` and `IRQ preempt TIM5=1 DCMI=5`. The radio and service banners still say v8 and v8.1.
+1. Wait for a live preview. Send `t` once over USB-C. Save all seven lines from `Clock v8.5` through `Awake`. Look for `TIM5 Hz=240000000`, `TIM2=1000000 Hz rc=0` and `IRQ preempt TIM5=2 DCMI=6`. The radio and service banners still say v8 and v8.1.
 2. Send `n` for the current address. Use **GIGA - Compare clocks** or the command below with the board's numeric IPv4 or IPv6 address. For link-local IPv6, include the Windows LAN interface index after `%`.
 3. Keep the preview running. The PC waits 10 seconds between samples, then sends 20 HTTP/CoAP pairs. Leave storage idle for this first comparison.
 4. Send `t` again immediately after the probe, even on failure. Save the second report and the PC's `Quiet` and `Loaded` lines. Each `t` clears just the TIM5 delay statistics. The second report covers the time since the first `t`, including any pause before or after the probe.
@@ -308,11 +309,11 @@ Set-Location N:\Zephyr
 .\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\probe.py --clock 192.0.2.42
 ```
 
-**Pass criteria.** Expect both kernel and TIM2 near `1.000x` in each interval, all network requests answered and a moving preview. The probe measures frames per PC second. The v8.3 baseline was 11.91 fps quiet and 11.36 fps loaded. Repeat with `--rounds 60` and the [storage checks](#6-run-the-bench-checks) once the initial test passes.
+**Pass criteria.** Expect both kernel and TIM2 near `1.000x` in each interval, all network requests answered and a moving preview. The probe measures frames per PC second. The v8.4 baseline was 8.28 fps quiet and 8.25 fps loaded. Repeat with `--rounds 60` and the [storage checks](#6-run-the-bench-checks) once the initial test passes.
 
 | Observation | What to check |
 | --- | --- |
-| `irqs` is nonzero in the second TIM5 report | The timer delivered compare interrupts. `late_1ms` counts those serviced at least 1 ms late. `peak_late_us` is the largest delay from the programmed compare value to service. The counters exclude superseded alarms. |
+| `irqs` is nonzero in the second TIM5 report | The timer delivered compare interrupts. `late_1ms` counts those serviced at least 1 ms late. `peak_late_us` is the largest delay from the programmed compare value to service. `mean_late_us` averages only the delays of 1 ms or more. The counters exclude superseded alarms. |
 | Both clocks agree with the PC but `peak_late_us` is large | Uptime can be correct while a timeout still fires late. Record the peak and repeat with storage idle. |
 | Only the kernel drifts | Keep both reports. Compare `Early Wi-Fi` and `Awake` with the intervals during preview. Check the TIM5 rate, priority and ownership. |
 | Both clocks drift together | Check the shared timer clock source and the PC timing bounds. The two timers share APB1. |
@@ -330,7 +331,33 @@ The M7 still runs at 480 MHz. With APB1 divided by two, the [H7 timer clock](htt
 - `Early Wi-Fi` compares the startup wait before peripheral initialization. `Awake` compares DWT and kernel cycles against TIM2 for a nominal 10 ms busy wait. Expect approximately 480 cycles per microsecond for both. A zero DWT result is inconclusive.
 - `IRQ` shows the actual preemption priorities. Lower numbers run first. `DCMI` averages successful [suspend to resume](https://github.com/zephyrproject-rtos/zephyr/blob/4e66dbffab0d56bca34990519c5d1cdcc98dcf36/drivers/video/video_stm32_dcmi.c#L91-L133) intervals since boot. Compare `mean_us` from TIM2 with `kernel_us`. `suspend_us` is the mean time in suspend, `peak_us` the longest total interval and `errors` the skipped pairs. A callback may run without a free frame buffer.
 
-This test uses the pinned Zephyr 4.5.1 timer implementation header. Recheck the driver when updating west. To restore v8.3, switch to `zephyr-v8-camera-timing`, run `clean-build` and flash the M7 again. If the application cannot start, double-tap RST to return to the Arduino DFU bootloader.
+This test uses the pinned Zephyr 4.5.1 timer implementation header. Recheck the driver when updating west. To restore the tested v8.4 firmware, switch to `zephyr-v8-tim5`, run `clean-build` and flash the M7 again. If the application cannot start, double-tap RST to return to the Arduino DFU bootloader.
+
+## 9. Measure interrupt delays
+
+The `j` command runs locally over USB-C. It works offline. Leave the preview running and keep USB-A in the same state as the clock test. Leave the heartbeat off and skip network probes, saves and touch input during the first run.
+
+1. Flash v8.5. Wait for a moving picture. Close the serial monitor with **Ctrl+]**.
+2. Run **Terminal → Run Task → GIGA - IRQ test**. Enter the running board's COM port. The task sends `j` and reads the results automatically. Alternatively use PowerShell from the workspace root with your COM port.
+
+```powershell
+Set-Location N:\Zephyr
+.\.venv\Scripts\python.exe .\GIGA\ZephyrTest\tools\irq_probe.py COM7
+```
+
+3. Save the output from `IRQ test v8.5` through `End j`. The two intervals take about 20 seconds total. The regular serial monitor also accepts a single `j` and prints the raw report. Use one method per run. Each test starts fresh delay counters. Wait for `End j` before sending `t` or running a second test.
+
+The [host tool](tools/irq_probe.py) reads the local `build/zephyr/zephyr.elf` and labels the sampled instruction addresses. Use the exact build that was flashed. It skips function lookup if the interrupt handler address or code boundary differs. Matching those addresses is a sanity check only. Keep the secrets header, binary and ELF private.
+
+| Report | Interpretation |
+| --- | --- |
+| `Baseline` and `Sampled` | Elapsed milliseconds, preview progress and TIM5 delays in each window. TIM7 is off during the baseline. Check if enabling it changes either the delays or frame rate. |
+| `IRQ priorities` | Expect TIM7 = 0, TIM5 = 2 and DCMI = 6. The diagnostic build reserves a priority for the sampler. Regular priorities shift by one in both windows, preserving their order. |
+| `TIM7 samples` | About 10,000 observations at a nominal 997 µs spacing. `overdue` counts observations of TIM5 pending for at least 1 ms. A single delay can produce many observations. |
+| `gaps` and `peak_gap_us` | Number of intervals at least twice the nominal period and the longest interval between observations. Long gaps mean the sampler itself was delayed. |
+| `Late #1` through `#3` | Most frequent contexts while TIM5 was overdue. `irq=-1` denotes a thread or a core exception. `basepri` counts observations with a nonzero interrupt priority mask. `pc` is the code location seen at the largest observed delay for that context. The sampled location helps identify where to investigate. Other activity may have caused the delay. |
+
+The [sampler](src/irq_probe.c) uses [Zephyr's direct zero-latency IRQ facility](https://docs.zephyrproject.org/latest/kernel/services/interrupts.html#zero-latency-interrupts). Reserve TIM7 on both cores. The handler reads the pending compare, interrupt mask, interrupted exception number and code location. It records aggregate counts and retains code addresses only inside the application text region. It makes no kernel calls and prints nothing. Normal Zephyr interrupt locks allow sampling. A global interrupt mask can prevent sampling, so check the gap statistics even when there are no `Late` lines. The main loop stops TIM7 after the sampled interval. A 15,000-sample limit also stops it if that loop stalls.
 
 ## Project references
 

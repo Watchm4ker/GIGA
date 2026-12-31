@@ -125,7 +125,7 @@ static void report_frame_timing(void)
 void clock_check_report(void)
 {
 	/* The RCC fields describe the configured dividers. */
-	printk("Clock v8.4 kernel=%u CMSIS=%u ticks/s=%u TIM2=%u Hz rc=%d\n",
+	printk("Clock v8.5 kernel=%u CMSIS=%u ticks/s=%u TIM2=%u Hz rc=%d\n",
 	       sys_clock_hw_cycles_per_sec(), (unsigned)SystemCoreClock,
 	       CONFIG_SYS_CLOCK_TICKS_PER_SEC, ref_hz, ref_rc);
 	printk("RCC SWS=%u PLLsrc=%u M=%u N=%u P=%u D1CFGR=%08x D2CFGR=%08x\n",

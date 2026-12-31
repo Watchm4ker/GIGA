@@ -151,7 +151,7 @@ int main(void)
 	touch_rc = device_init(DEVICE(gt911));
 	camera_rc = start_camera();
 	storage_start();
-	printk("n network, i devices, t clocks, h heartbeat on/off, b swap bytes, u probe, w write test, s save BMP\n");
+	printk("n network, i devices, t clocks, j IRQ test, h heartbeat on/off, b swap bytes, u probe, w write test, s save BMP\n");
 	bool heartbeat = false;
 	int64_t next_report = 0, next_draw = 0;
 	int old_touch = 0;
@@ -161,7 +161,11 @@ int main(void)
 			switch (ch) {
 			case 'n': network_report(); break;
 			case 'i': report(); break;
-			case 't': clock_check_report(); break;
+			case 'j': irq_probe_start(); break;
+			case 't':
+				if (irq_probe_running()) printk("Wait for End j\n");
+				else clock_check_report();
+				break;
 			case 'h':
 				heartbeat = !heartbeat;
 				next_report = k_uptime_get() + 5000;
@@ -172,6 +176,7 @@ int main(void)
 			default: break;
 			}
 		}
+		irq_probe_poll();
 		if (!camera_rc) capture();
 		int64_t now = k_uptime_get();
 		if (now >= next_draw) {

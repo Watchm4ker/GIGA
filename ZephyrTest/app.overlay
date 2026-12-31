@@ -29,6 +29,12 @@
 	status = "okay";
 };
 
+/* Internal 1 MHz timebase for the optional serial interrupt sampler. */
+&timers7 {
+	status = "okay";
+	st,prescaler = <239>;
+};
+
 /* Keep TIM2 as a separately read 1 MHz reference and TIM1 for camera PWM. */
 &timers2 {
 	status = "okay";

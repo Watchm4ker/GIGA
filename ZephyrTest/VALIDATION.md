@@ -8,12 +8,12 @@ A separate Linux x86-64 workspace was initialized from this manifest using Pytho
 
 | Configuration | Flash of 786,432 | Internal RAM of 524,288 | SDRAM of 8,388,608 |
 | --- | ---: | ---: | ---: |
-| No secrets header | 732,264 | 234,869 | 1,382,400 |
-| Test SSID and dummy passphrase | 739,136 | 241,397 | 1,382,400 |
+| No secrets header | 733,868 | 237,173 | 1,382,400 |
+| Test SSID and dummy passphrase | 740,744 | 243,701 | 1,382,400 |
 
 Both images started at `0x08040000` and passed the vector and ELF-to-binary checks. A full build reported one unused local variable, `errors`, in upstream `drivers/sdhc/sdhc_stm32.c` with logging disabled. The Windows x64 dfu-util archive's hash, filename and extraction were checked on Linux. No board was flashed.
 
-All 43 host tests passed for each v8.4 build, including an extra offline build with CRLF line endings in the radio configuration. The two offline binaries were byte-identical. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
+All 48 host tests passed for each v8.5 build, including an extra offline build with CRLF line endings in the radio configuration. The two offline binaries were byte-identical. The tools tests use loopback TCP and UDP peers for IPv4 and IPv6 and mock the uploader. They check the probe client, counters, DFU identity, ambiguous targets and damaged images. They do not exercise the Zephyr radio or server.
 
 The radio tests check the generated device tree for the SDMMC1 radio and clock divisors, confirm that the startup hooks and timing adapter survived linking and compare the embedded CYW4343W firmware, 1DX NVRAM and regulatory data with their sources. These hooks depend on the pinned Zephyr SD stack and Infineon driver. Recheck them when updating the manifest.
 
@@ -173,11 +173,37 @@ A separate Cortex-M7 QEMU experiment used Zephyr 4.5.1 on `mps2/an500`. Two emul
 
 The timer counted elapsed time even in the delayed case. With the periodic timer stopped, a 60-second sleep crossed three simulated 32-bit timer wraps. The reference, uptime and extended cycle count each advanced 60,000 ms. The simulator used a shared clock for this comparison. It cannot verify the STM32 register setup, clock tree, Wi-Fi, USB or camera.
 
+## Observed on the GIGA with v8.4
+
+The 240 MHz TIM5 kernel timer and the 1 MHz TIM2 reference agreed to the displayed millisecond. Both tracked the PC within the measurement bounds. All 20 HTTP and 20 CoAP requests over IPv6 succeeded. The preview continued at nearly the same rate under load, though both rates were lower than in v8.3.
+
+| Interval | PC seconds | TIM2 seconds | Zephyr seconds | Frames | Frames per PC second |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quiet | 10.147 ± 0.147 | 10.126 | 10.126 | 84 | 8.28 |
+| Loaded | 15.753 ± 0.064 | 15.695 | 15.695 | 130 | 8.25 |
+
+Each `t` restarts TIM5 statistics. The camera statistics accumulate from boot.
+
+| Window | TIM5 interrupts | At least 1 ms late | Peak delay | Total DCMI callbacks |
+| --- | ---: | ---: | ---: | ---: |
+| Boot to first report | 8,529 | 63 | 122.561 ms | 127 |
+| First to second report | 49,799 | 504 | 128.358 ms | 1,146 |
+
+The second window shows that delays continued after startup. It includes time outside the network test. There were 1,019 more camera callbacks between reports and 214 delivered frames during the PC test. The callback mean was 4.912 ms and the maximum was 5.186 ms. TIM5 had higher preemption priority than DCMI. These measurements alone cannot identify the code that held up the timer or attribute the peak to the network.
+
+## Interrupt delay test with v8.5
+
+The [host tests](tests/test_irq.py) check the direct TIM7 vector in the linked M7 image, [sample accounting](tests/irq_samples.c) across counter wrap, delay thresholds and serial report handling. The lookup test covers a mismatched local image. The diagnostic build reserves priority 0 for TIM7, shifting TIM5 and DCMI to 2 and 6 in both windows.
+
+A separate Cortex-M7 QEMU harness on `mps2/an500` used emulated timers to test the sampling handler. A 32 ms interrupt at the kernel timer's priority produced 31 overdue samples in that handler. A lower-priority interrupt produced zero. A thread holding a Zephyr interrupt lock for 32 ms produced 31 overdue thread samples with BASEPRI set. Masking all interrupts for 32 ms produced a 32,009 µs gap in sampling.
+
+Two consecutive simulated `j` runs completed both windows and recorded 10,040 samples each. Both identified the injected interrupt and locked thread. Replaying a report over a virtual serial port with the matching test ELF resolved both function names. These simulations do not establish the source of the delays on the GIGA.
+
 ## Still to verify
 
 - Native Windows tool installation, VS Code task execution, WinUSB and DFU handoff to USB serial.
 - Panel orientation, touch alignment, camera colour fidelity and stable frame rate relative to an external clock.
-- Run the [v8.4 clock comparison](README.md#8-compare-the-clocks) on the GIGA with live preview. Check the second TIM5 delay report and both PC intervals before repeating with storage activity.
+- Run the [v8.5 interrupt test](README.md#9-measure-interrupt-delays) on the GIGA with live preview and no deliberate network or storage activity. Check the two delay reports, sampling gaps and interrupted functions. Repeat the [clock comparison](README.md#8-compare-the-clocks) with sustained network and storage activity separately.
 - Confirm the saved files on a PC after reconnecting the drive. The GIGA readback can include data still in the drive's cache. Other flash drives and native Zephyr FAT32 writes still need separate hardware checks.
 
 A working Arduino/Mbed configuration is documented in [the board notes](../AGENTS.md). Zephyr uses different drivers. Results for one runtime do not establish hardware compatibility for the other.

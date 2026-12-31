@@ -57,6 +57,7 @@ uint64_t sys_clock_cycle_get_64(void)
 
 static struct latency {
 	uint32_t irqs, late_ms, peak;
+	uint64_t late_counts;
 } window;
 
 static void tim5_isr(const void *arg)
@@ -69,20 +70,37 @@ static void tim5_isr(const void *arg)
 
 	TIM5->SR = 0;
 	window.irqs++;
-	window.late_ms += lag >= TIMER_HZ / 1000U;
+	if (lag >= TIMER_HZ / 1000U) {
+		window.late_ms++;
+		window.late_counts += lag;
+	}
 	window.peak = MAX(window.peak, lag);
 	timer_core_announce();
 }
 
-void tim5_clock_report(void)
+static struct latency take_window(void)
 {
 	unsigned int key = irq_lock();
 	struct latency s = window;
 	window = (struct latency){0};
 	irq_unlock(key);
+	return s;
+}
 
-	printk("TIM5 Hz=%u irqs=%u late_1ms=%u peak_late_us=%u (since boot or t)\n",
-	       (unsigned)TIMER_HZ, s.irqs, s.late_ms, s.peak / (TIMER_HZ / USEC_PER_SEC));
+void tim5_clock_reset(void)
+{
+	(void)take_window();
+}
+
+void tim5_clock_report(void)
+{
+	struct latency s = take_window();
+
+	uint32_t mean = s.late_ms ? (uint32_t)(s.late_counts / s.late_ms) : 0;
+
+	printk("TIM5 Hz=%u irqs=%u late_1ms=%u peak_late_us=%u mean_late_us=%u (since boot, t or j)\n",
+	       (unsigned)TIMER_HZ, s.irqs, s.late_ms, s.peak / (TIMER_HZ / USEC_PER_SEC),
+	       mean / (TIMER_HZ / USEC_PER_SEC));
 }
 
 static int tim5_clock_init(void)

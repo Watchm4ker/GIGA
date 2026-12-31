@@ -21,4 +21,8 @@ void clock_check_start(void);
 void clock_check_after_wifi(void);
 void clock_check_report(void);
 void tim5_clock_report(void);
+void tim5_clock_reset(void);
+void irq_probe_start(void);
+void irq_probe_poll(void);
+bool irq_probe_running(void);
 int clock_check_read(uint32_t *us);
