@@ -4,7 +4,10 @@
 #include <zephyr/random/random.h>
 
 #define ALG PSA_ALG_HMAC(PSA_ALG_SHA_256)
-static mbedtls_svc_key_id_t key[2];
+#ifdef GIGA_MARS
+#include "mars_config.h"
+#endif
+static mbedtls_svc_key_id_t key[3];
 
 bool auth_init(void)
 {
@@ -17,6 +20,10 @@ bool auth_init(void)
 		if (psa_import_key(&attr, node_keys[i], sizeof(node_keys[i]), &key[i]) != PSA_SUCCESS)
 			return false;
 	}
+#ifdef GIGA_MARS
+	if (psa_import_key(&attr, mars_key, sizeof(mars_key), &key[2]) != PSA_SUCCESS)
+		return false;
+#endif
 	return true;
 }
 

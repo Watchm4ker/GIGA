@@ -17,11 +17,13 @@
 #define PANEL_W 480
 #define PANEL_H 800
 static const struct device *const console = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
-static const struct device *const dcmi = DEVICE(dcmi);
 static uint16_t *screen;
+#ifndef GIGA_MARS
+static const struct device *const dcmi = DEVICE(dcmi);
 static uint8_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) queued_frame[FRAME_BYTES];
 static uint16_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) preview[HEIGHT][WIDTH];
 static K_MUTEX_DEFINE(frame_lock);
+#endif
 static atomic_t tx, ty;
 atomic_t frames, touches;
 static bool high_first = true;
@@ -80,6 +82,7 @@ static int start_display(void)
 	return display_blanking_off(lcd);
 }
 
+#ifndef GIGA_MARS
 static int start_camera(void)
 {
 	const struct device *pwm = DEVICE(pwm1);
@@ -150,6 +153,10 @@ bool copy_frame(uint16_t *pixels)
 	return fresh;
 }
 
+#else
+bool copy_frame(uint16_t *pixels) { return false; }
+#endif
+
 static void report(void)
 {
 	printk("Run %us LCD=%d GT911=%d touch=%d (%d,%d) GC2145=%d frames=%d %s %s USB=%s saved=%d\n",
@@ -172,10 +179,18 @@ int main(void)
 	network_report();
 	display_rc = start_display();
 	touch_rc = device_init(DEVICE(gt911));
+#ifdef GIGA_MARS
+	camera_rc = -ENODEV;
+#else
 	camera_rc = start_camera();
+#endif
 	storage_start();
 #ifdef GIGA_TERMINAL
+#ifdef GIGA_MARS
+	printk("MARS m status, a pause, g resume, u probe, l log\n");
+#else
 	printk("1 Feather2, 2 PicoW, p ping, + LED on, - LED off, r report, u probe, l log, s snapshot, n network, i devices\n");
+#endif
 #else
 	printk("n network, i devices, t clocks, j IRQ test, h heartbeat on/off, b swap bytes, u probe, w write test, s save BMP\n");
 	int old_touch = 0;
@@ -214,12 +229,14 @@ int main(void)
 #ifndef GIGA_TERMINAL
 		irq_probe_poll();
 #endif
+#ifndef GIGA_MARS
 		if (!camera_rc) {
 			int rc = camera_dma_poll();
 
 			if (rc < 0) camera_rc = rc;
 			else if (!rc) capture();
 		}
+#endif
 		int64_t now = k_uptime_get();
 		if (now >= next_draw) {
 			next_draw = now + 100;

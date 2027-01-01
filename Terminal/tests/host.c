@@ -37,8 +37,13 @@ bool layout_check(void)
 				 .storage = "mounted"};
 	session_view(&view);
 	dashboard_render(storage + 1, &view);
+#ifdef GIGA_MARS
+	if (!storage[1 + 360*480 + 20] || dashboard_key(60, 540) != 'a' ||
+	    dashboard_key(210, 540) != 'g' || dashboard_key(400, 560) != 'm') return false;
+#else
 	for (int i = PREVIEW_Y; i < PREVIEW_Y + 240; i++)
 		for (int j = PREVIEW_X; j < PREVIEW_X + 320; j++)
 			if (storage[1 + i*480 + j] != 0) return false;
+#endif
 	return storage[0] == 123 && storage[480*800+1] == 123;
 }

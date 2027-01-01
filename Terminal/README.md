@@ -1,5 +1,7 @@
 # GIGA two-node terminal
 
+For the camera-off MARS controller and USB logging build, follow [MCP setup](MARS.md).
+
 This Zephyr M7 profile turns the GIGA Display Shield into a local console for **Feather2** (Adafruit ESP32 Feather V2 with CircuitPython) and **PicoW** (Raspberry Pi Pico W with MicroPython). It uses the same GC2145 RGB565 preview, early mesh Wi-Fi join, TIM5 clock, AXI camera DMA and guarded USB-A storage as the [bench image](../ZephyrTest/README.md).
 
 Both nodes find **`giga-terminal.local`** over IPv6 multicast DNS (mDNS). Each node initiates a signed CoAP exchange over IPv6 about every two seconds. The GIGA displays reports, queues one command per board and records confirmations. No address reservation, broker, PC service or extra node libraries are required.

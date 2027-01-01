@@ -1,4 +1,4 @@
-/* Portrait RGB565 framebuffer. The preview is owned by the capture loop. */
+/* Portrait RGB565 framebuffer. The MCP profile owns the preview area. */
 #include "terminal.h"
 #include <string.h>
 #ifdef __ZEPHYR__
@@ -69,7 +69,12 @@ static const struct button buttons[] = {
 	{16, 270, 142, 64, 'p', "Ping"}, {169, 270, 142, 64, '+', "LED on"},
 	{322, 270, 142, 64, '-', "LED off"},
 	{348, 410, 116, 54, 'u', "Probe"}, {348, 473, 116, 54, 'l', "Save log"},
+#ifdef GIGA_MARS
+	{348, 536, 116, 54, 'm', "Status"},
+	{28, 516, 138, 56, 'a', "Pause"}, {182, 516, 138, 56, 'g', "Resume"}
+#else
 	{348, 536, 116, 54, 's', "Snap"}
+#endif
 };
 
 char dashboard_key(int x, int y)
@@ -133,15 +138,37 @@ void dashboard_render(uint16_t *screen, const struct dashboard *d)
 		bool node = i < 5;
 		bool ready = node ? n->online && !n->pending :
 			     !d->busy && (i == 5 || (d->mounted && (i == 6 || d->live)));
+#ifdef GIGA_MARS
+		if (i >= 7) ready = true;
+#endif
 		int z = node ? 3 : 2;
 		box(b->x, b->y, b->w, b->h, ready ? (node ? TEAL : BLUE) : CARD);
 		label(b->x + (b->w - (int)strlen(b->text) * 6*z + z)/2,
 		      b->y + (b->h - 7*z)/2, z, ready ? BG : MUTED, b->text);
 	}
+#ifdef GIGA_MARS
+	box(16, 350, 320, 158, CARD);
+	label(28, 366, 3, TEAL, "MARS");
+	const char *field = d->mars;
+	for (int row = 0; row < 4 && *field; row++) {
+		char part[25] = {0};
+		size_t n = strlen(field);
+		if (n > 24) {
+			n = 24;
+			while (n && field[n] != ' ') n--;
+			if (!n) n = 24;
+		}
+		memcpy(part, field, n);
+		label(28, 405 + row * 24, 2, WHITE, part);
+		field += n;
+		while (*field == ' ') field++;
+	}
+#else
 	if (!d->live) {
 		box(PREVIEW_X, PREVIEW_Y, 320, 240, CARD);
 		label(100, 463, 2, GOLD, "Camera idle");
 	}
+#endif
 	box(0, 600, 480, 200, BG);
 	label(16, 612, 2, TEAL, "Event log");
 	char text[32];

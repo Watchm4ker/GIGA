@@ -2,6 +2,9 @@
  * renames in CMakeLists.txt and the pinned Zephyr 4.5.1 DCMI driver.
  */
 #include "test.h"
+#ifdef GIGA_MARS
+void camera_dma_report(void) { printk("Camera offline\n"); }
+#else
 #include <zephyr/drivers/dma/dma_stm32.h>
 #include <zephyr/irq.h>
 #include <stm32h7xx_hal.h>
@@ -153,3 +156,4 @@ void camera_dma_report(void)
 	printk("Recovery restarts=%u waiting=%u peak_ms=%u rc=%d total=%u last_dcmi=0x%x last_dma=0x%x remaining=%u\n",
 	       s.restarts, waiting, s.peak_ms, failed, count, dcmi, dma, words);
 }
+#endif

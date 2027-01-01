@@ -22,6 +22,9 @@ struct record {
 	char text[LOG_WIDTH];
 };
 struct dashboard {
+#ifdef GIGA_MARS
+	char mars[LOG_WIDTH];
+#endif
 	struct node nodes[2];
 	struct record recent[VISIBLE]; /* newest first */
 	unsigned selected, count;

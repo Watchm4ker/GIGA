@@ -9,6 +9,10 @@ project(giga_test)
 target_sources(app PRIVATE src/main.c src/partition.c src/media.c src/storage.c src/network.c
                            src/clock_check.c src/tim5_clock.c src/camera_dma.c)
 if(GIGA_TERMINAL)
+  if(EXISTS "${terminal_dir}/private/mars_config.h")
+    target_compile_definitions(app PRIVATE GIGA_MARS=1)
+    target_sources(app PRIVATE ${terminal_dir}/src/mars.c ${terminal_dir}/src/mars_wire.c)
+  endif()
   target_compile_definitions(app PRIVATE GIGA_TERMINAL=1)
   target_include_directories(app PRIVATE ${terminal_dir}/src ${terminal_dir}/private)
   target_sources(app PRIVATE ${terminal_dir}/src/terminal.c ${terminal_dir}/src/dashboard.c

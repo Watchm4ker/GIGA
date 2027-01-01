@@ -8,9 +8,27 @@ static atomic_t pressed;
 static bool authorized;
 static unsigned selected;
 
+#ifdef GIGA_MARS
+static char latest[LOG_WIDTH] = "Waiting for MARS";
+
+void mars_report(char cmd, const char *line)
+{
+	char event[LOG_WIDTH];
+	snprintk(event, sizeof(event), "%s %s", cmd == 'a' ? "Pause" :
+		 cmd == 'g' ? "Resume" : "Status", line);
+	k_mutex_lock(&state_lock, K_FOREVER);
+	snprintk(latest, sizeof(latest), "%s", line);
+	add_event(k_uptime_get(), CENTRAL, event);
+	k_mutex_unlock(&state_lock);
+}
+#endif
+
 void terminal_start(void)
 {
 	authorized = auth_init();
+#ifdef GIGA_MARS
+	if (authorized) mars_start();
+#endif
 	terminal_notice(authorized ? "Terminal ready" : "Authentication unavailable");
 }
 
@@ -70,6 +88,11 @@ void terminal_key(uint8_t key)
 {
 	enum command cmd;
 	switch (key) {
+#ifdef GIGA_MARS
+	case 'm': case 'a': case 'g':
+		if (authorized) mars_command(key);
+		return;
+#endif
 	case '1': case '2':
 		selected = key - '1';
 		printk("Selected %s\n", names[selected]);
@@ -78,7 +101,10 @@ void terminal_key(uint8_t key)
 	case '+': cmd = LED_ON; break;
 	case '-': cmd = LED_OFF; break;
 	case 'r': inspect(); return;
-	case 'u': case 'w': case 's': case 'l': storage_command(key); return;
+#ifndef GIGA_MARS
+	case 's':
+#endif
+	case 'u': case 'w': case 'l': storage_command(key); return;
 	default: return;
 	}
 	k_mutex_lock(&state_lock, K_FOREVER);
@@ -96,6 +122,9 @@ void terminal_update(uint16_t *screen, bool live)
 	k_mutex_lock(&state_lock, K_FOREVER);
 	session_tick(k_uptime_get());
 	session_view(&view);
+#ifdef GIGA_MARS
+	snprintk(view.mars, sizeof(view.mars), "%s", latest);
+#endif
 	k_mutex_unlock(&state_lock);
 	if (!screen) return;
 	view.selected = selected;

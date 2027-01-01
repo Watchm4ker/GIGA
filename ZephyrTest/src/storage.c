@@ -18,7 +18,11 @@ static uint8_t device;
 static uint32_t insertion, session;
 static bool failed, busy, success;
 static uint8_t __aligned(32) bounce[IO_BYTES];
+#ifdef GIGA_MARS
+static uint16_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) snapshot[4096];
+#else
 static uint16_t __aligned(32) Z_GENERIC_SECTION(SDRAM1) snapshot[WIDTH * HEIGHT];
+#endif
 atomic_t usb_ready, saved;
 enum { STARTING, NO_DRIVE, DETECTED, INIT_ERROR, TIMEOUT, IO_ERROR };
 static atomic_t state;

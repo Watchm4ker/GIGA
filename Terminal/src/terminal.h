@@ -3,6 +3,12 @@
 #define PREVIEW_X 16
 #define PREVIEW_Y 350
 
+#ifdef GIGA_MARS
+bool mars_transact(int fd, char cmd, char *line);
+void mars_start(void);
+void mars_command(char key);
+void mars_report(char cmd, const char *line);
+#endif
 void terminal_start(void);
 void terminal_press(int x, int y);
 void terminal_key(uint8_t key);
